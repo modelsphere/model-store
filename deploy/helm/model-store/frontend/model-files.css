@@ -72,6 +72,9 @@
   .mstore\:ml-1 {
     margin-left: var(--spacing, 0.25rem);
   }
+  .mstore\:ml-auto {
+    margin-left: auto;
+  }
   .mstore\:block {
     display: block;
   }

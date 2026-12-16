@@ -44,20 +44,23 @@ func CheckCompleteness(dir string, cfg config.CompletenessConfig, now time.Time)
 	dir = resolvedDir
 
 	var (
-		totalSize    int64
-		fileCount    int
-		lastMod      time.Time
-		tempFiles    []string
-		recentFiles  []string
-		safetensors  []string
-		ggufs        []string
-		hasConfig    bool
-		hasReadyMark bool
-		hasStIndex   bool
-		hasPtIndex   bool
-		hasPipeline  bool
-		hasWeight    bool
-		hasPtBin     bool
+		totalSize         int64
+		fileCount         int
+		lastMod           time.Time
+		tempFiles         []string
+		recentFiles       []string
+		safetensors       []string
+		ggufs             []string
+		nestedSafetensors int
+		nestedGGUFs       int
+		nestedIndexes     []string
+		hasConfig         bool
+		hasReadyMark      bool
+		hasStIndex        bool
+		hasPtIndex        bool
+		hasPipeline       bool
+		hasWeight         bool
+		hasPtBin          bool
 	)
 
 	topEntries, err := os.ReadDir(dir)
@@ -120,12 +123,6 @@ func CheckCompleteness(dir string, cfg config.CompletenessConfig, now time.Time)
 		if infoErr != nil {
 			return infoErr
 		}
-		if info.Mode().IsRegular() && info.Size() > 0 {
-			switch strings.ToLower(filepath.Ext(d.Name())) {
-			case ".safetensors", ".bin", ".gguf", ".pt", ".pth":
-				hasWeight = true
-			}
-		}
 		fileCount++
 		totalSize += info.Size()
 		if info.ModTime().After(lastMod) {
@@ -134,6 +131,35 @@ func CheckCompleteness(dir string, cfg config.CompletenessConfig, now time.Time)
 
 		name := d.Name()
 		lower := strings.ToLower(name)
+		isNested := filepath.Dir(p) != dir
+		if isNested && (name == "model.safetensors.index.json" || name == "pytorch_model.bin.index.json") {
+			nestedIndexes = append(nestedIndexes, p)
+		}
+
+		weightInfo := info
+		if d.Type()&os.ModeSymlink != 0 {
+			if targetInfo, statErr := os.Stat(p); statErr == nil {
+				weightInfo = targetInfo
+			} else {
+				weightInfo = nil
+			}
+		}
+		if weightInfo != nil && weightInfo.Mode().IsRegular() && weightInfo.Size() > 0 {
+			switch strings.ToLower(filepath.Ext(name)) {
+			case ".safetensors":
+				hasWeight = true
+				if isNested {
+					nestedSafetensors++
+				}
+			case ".gguf":
+				hasWeight = true
+				if isNested {
+					nestedGGUFs++
+				}
+			case ".bin", ".pt", ".pth":
+				hasWeight = true
+			}
+		}
 		for _, suf := range cfg.IgnoreTempSuffixes {
 			if suf != "" && strings.HasSuffix(lower, strings.ToLower(suf)) {
 				tempFiles = append(tempFiles, name)
@@ -325,6 +351,40 @@ func CheckCompleteness(dir string, cfg config.CompletenessConfig, now time.Time)
 		res.State = v1alpha1.StateReady
 		res.Format = "gguf"
 		res.Message = fmt.Sprintf("%d gguf file(s) present", len(ggufs))
+		return res
+	}
+
+	// Multi-component / ComfyUI-style bundles store safetensors or GGUF weights
+	// inside subdirectories (e.g. diffusion_models/, vae/, text_encoders/, loras/)
+	// without a top-level model_index.json.
+	if nestedSafetensors > 0 || nestedGGUFs > 0 {
+		sort.Strings(nestedIndexes)
+		for _, idxPath := range nestedIndexes {
+			if err := verifyWeightIndex(filepath.Dir(idxPath), filepath.Base(idxPath)); err != nil {
+				res.State = v1alpha1.StateIncomplete
+				if strings.HasPrefix(filepath.Base(idxPath), "pytorch_model") {
+					res.Format = "pytorch"
+				} else {
+					res.Format = "safetensors"
+				}
+				relSub, relErr := filepath.Rel(dir, filepath.Dir(idxPath))
+				if relErr == nil && relSub != "." {
+					res.Message = fmt.Sprintf("component %q: %v", filepath.ToSlash(relSub), err)
+				} else {
+					res.Message = err.Error()
+				}
+				res.Err = err
+				return res
+			}
+		}
+		res.State = v1alpha1.StateReady
+		if nestedSafetensors > 0 {
+			res.Format = "safetensors"
+			res.Message = fmt.Sprintf("%d nested safetensors file(s) present", nestedSafetensors)
+		} else {
+			res.Format = "gguf"
+			res.Message = fmt.Sprintf("%d nested gguf file(s) present", nestedGGUFs)
+		}
 		return res
 	}
 

@@ -50,6 +50,7 @@ func newModelTaskFixture(t *testing.T, fetcher downloader.Fetcher) *modelTaskFix
 	t.Helper()
 	cfg := config.Default()
 	cfg.ModelDirs = []string{t.TempDir()}
+	cfg.MinDepth = 1
 	cfg.Completeness.RequireStableWindow = config.Duration{Duration: 0}
 	cfg.Downloader.MinFreeBytes = 0
 	cfg.Downloader.ProgressInterval = config.Duration{Duration: 10 * time.Millisecond}

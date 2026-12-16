@@ -159,6 +159,21 @@ func (s *Scanner) scanDir(rootDir, currentDir string, depth int, ignoreSet map[s
 
 		fullPath := filepath.Join(currentDir, name)
 		hasIndicator, hasAnyFile := looksLikeModelDir(fullPath, s.cfg.Completeness)
+		minDepth := s.cfg.MinDepth
+		if minDepth < 1 {
+			minDepth = 1
+		}
+
+		// Directories shallower than minDepth cannot be reported as models.
+		// If a shallow directory already looks like a model leaf (e.g. a legacy
+		// flat model or Diffusers pipeline with internal component subdirs),
+		// skip it instead of descending into its internal component folders.
+		if depth < minDepth {
+			if !hasIndicator && depth < s.cfg.MaxDepth {
+				s.scanDir(rootDir, fullPath, depth+1, ignoreSet, now, out)
+			}
+			continue
+		}
 
 		// Treat directory as a model leaf if:
 		// 1) It contains recognizable model files, OR

@@ -193,7 +193,14 @@ export const demoApi: ModelStoreApi = {
   listModelTasks: async () => [],
   taskAction: async () => { throw new Error("任务操作需要连接真实 Model Store API"); },
   fileAction: async () => { throw new Error("文件核验与预热需要连接真实 Model Store API"); },
-  getConfig: async () => ({ ...DEMO_CONFIG, downloaderEnabled: new URLSearchParams(window.location.search).get("downloader") !== "off" }),
+  getConfig: async () => ({
+    ...DEMO_CONFIG,
+    downloaderEnabled: new URLSearchParams(window.location.search).get("downloader") !== "off",
+  }),
+  getSiteProfile: async () => ({
+    pathTemplate: "/data/model/{{org}}/{{name}}",
+    pathSource: "site-profile:demo/site-profile",
+  }),
   listNodes: async () => DEMO_NODES,
   listModelFiles: async () => {
     // Advance simulated downloading progress gently on each poll.

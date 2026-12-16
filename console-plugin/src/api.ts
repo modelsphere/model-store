@@ -149,12 +149,30 @@ export interface HubReadmeResponse {
   readme: string;
 }
 
-export interface StoreConfig {
+export interface SiteModelPathConfig {
+  pathTemplate?: string;
+  pathOverrides?: Record<string, string>;
+  pathSource?: string;
+}
+
+export interface StoreConfig extends SiteModelPathConfig {
   modelDirs: string[];
   labelPrefix: string;
   stagingDirName: string;
   downloaderEnabled: boolean;
   defaultCatalogScheme: string;
+  catalogRepoModels?: Record<string, string>;
+}
+
+export interface ResolvedModelPathPreview {
+  targetDir: string;
+  targetSubdir: string;
+  renderedPath: string;
+  matchedOverride: boolean;
+  usedTemplate: boolean;
+  outsideModelDirs: boolean;
+  templateBaseDir: string;
+  catalogModelName?: string;
 }
 
 export interface CreateModelFileRequest {
@@ -177,6 +195,7 @@ export interface ModelStoreApi {
   taskAction: (name: string, action: "retry" | "cancel") => Promise<void>;
   fileAction: (node: string, key: string, action: "verify" | "prewarm" | "release-prewarm") => Promise<void>;
   getConfig: (signal?: AbortSignal) => Promise<StoreConfig>;
+  getSiteProfile?: (signal?: AbortSignal) => Promise<SiteModelPathConfig | null>;
   listNodes: (signal?: AbortSignal) => Promise<NodeSummary[]>;
   listModelFiles: (params?: { node?: string; q?: string; state?: string }, signal?: AbortSignal) => Promise<ModelFileItem[]>;
   createModelFile: (req: CreateModelFileRequest) => Promise<void>;
@@ -197,6 +216,7 @@ export interface ModelStoreApi {
 }
 
 const API_BASE = "/oapis/model-store.modelsphere.dev/v1alpha1/api/v1";
+const SWISS_PROFILE_PATH = "/oapis/swiss.modelsphere.dev/v1alpha1/profile";
 
 async function parseJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -236,6 +256,51 @@ export function createApi(transport: Transport, base = API_BASE): ModelStoreApi 
       await jsonFetch(`/model-files/${encodeURIComponent(node)}/${encodeURIComponent(key)}/${action === "release-prewarm" ? "prewarm" : action}`, { method: action === "release-prewarm" ? "DELETE" : "POST" });
     },
     getConfig: (signal) => jsonFetch<StoreConfig>("/config", { signal }),
+    getSiteProfile: async (signal) => {
+      try {
+        const res = await transport(SWISS_PROFILE_PATH, {
+          signal,
+          headers: { Accept: "application/json" },
+        });
+        if (!res.ok) return null;
+        const body = (await res.json()) as {
+          source?: string;
+          profile?: {
+            model?: {
+              pathTemplate?: string;
+              overrides?: Record<string, string>;
+            };
+          };
+        };
+        const pathTemplate =
+          typeof body?.profile?.model?.pathTemplate === "string"
+            ? body.profile.model.pathTemplate.trim()
+            : "";
+        const rawOverrides = body?.profile?.model?.overrides;
+        const pathOverrides: Record<string, string> = {};
+        if (rawOverrides && typeof rawOverrides === "object") {
+          for (const [key, val] of Object.entries(rawOverrides)) {
+            const k = key.trim();
+            const v = typeof val === "string" ? val.trim() : "";
+            if (k && v) pathOverrides[k] = v;
+          }
+        }
+        if (!pathTemplate && Object.keys(pathOverrides).length === 0) {
+          return null;
+        }
+        const source =
+          typeof body?.source === "string" && body.source.trim()
+            ? `site-profile:${body.source.trim()}`
+            : "site-profile";
+        return {
+          ...(pathTemplate ? { pathTemplate } : {}),
+          ...(Object.keys(pathOverrides).length > 0 ? { pathOverrides } : {}),
+          pathSource: source,
+        };
+      } catch {
+        return null;
+      }
+    },
     listNodes: async (signal) => {
       const data = await jsonFetch<{ items: NodeSummary[] }>("/nodes", { signal });
       return data.items ?? [];
@@ -356,6 +421,240 @@ export function suggestRepoSubdir(repo: string): string {
     return `${parts[0]}/${parts[1]}`;
   }
   return parts[0] ?? "";
+}
+
+function cleanPosixPath(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) return "";
+  const absolute = trimmed.startsWith("/");
+  const segments: string[] = [];
+  for (const part of trimmed.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (segments.length > 0 && segments[segments.length - 1] !== "..") {
+        segments.pop();
+      } else if (!absolute) {
+        segments.push("..");
+      }
+      continue;
+    }
+    segments.push(part);
+  }
+  const joined = segments.join("/");
+  return absolute ? `/${joined}` : joined;
+}
+
+export function extractTemplateBaseDir(tmpl?: string): string {
+  const trimmed = (tmpl ?? "").trim();
+  if (!trimmed) return "";
+  const idx = trimmed.indexOf("{{");
+  if (idx < 0) {
+    const clean = cleanPosixPath(trimmed);
+    const slash = clean.lastIndexOf("/");
+    return slash > 0 ? clean.slice(0, slash) : clean.startsWith("/") ? "/" : "";
+  }
+  const prefix = trimmed.slice(0, idx);
+  if (!prefix.startsWith("/")) return "";
+  if (prefix.endsWith("/")) return cleanPosixPath(prefix);
+  const slash = prefix.lastIndexOf("/");
+  return slash > 0 ? cleanPosixPath(prefix.slice(0, slash)) : "/";
+}
+
+function extractTemplateTail(tmpl: string): string {
+  const trimmed = tmpl.trim();
+  const base = extractTemplateBaseDir(trimmed);
+  if (base && base !== "/") {
+    const prefix = `${base.replace(/\/+$/, "")}/`;
+    if (trimmed.startsWith(prefix)) {
+      return trimmed.slice(prefix.length);
+    }
+  }
+  const idx = trimmed.indexOf("{{");
+  if (idx >= 0) {
+    return trimmed.slice(idx).replace(/^\/+/, "");
+  }
+  return suggestSubdir(trimmed);
+}
+
+function renderTemplateString(
+  tmpl: string,
+  vars: { hf: string; org: string; name: string; model: string },
+): string | null {
+  const out = tmpl
+    .replaceAll("{{hf}}", vars.hf)
+    .replaceAll("{{org}}", vars.org)
+    .replaceAll("{{name}}", vars.name)
+    .replaceAll("{{model}}", vars.model);
+  if (out.includes("{{") || out.includes("}}")) {
+    return null;
+  }
+  return out;
+}
+
+function isSafeRelativeSubdir(subdir: string): boolean {
+  const clean = subdir.trim().replace(/^\/+|\/+$/g, "");
+  if (!clean) return false;
+  const parts = clean.split("/");
+  return parts.every((seg) => seg !== "" && seg !== "." && seg !== ".." && !seg.startsWith("."));
+}
+
+function matchModelDir(
+  fullPath: string,
+  modelDirs: string[],
+): { root: string; rel: string } | null {
+  const cleanFull = cleanPosixPath(fullPath);
+  if (!cleanFull.startsWith("/")) return null;
+  let best: { root: string; rel: string } | null = null;
+  for (const dir of modelDirs) {
+    const cleanRoot = cleanPosixPath(dir);
+    if (!cleanRoot || !cleanRoot.startsWith("/")) continue;
+    const prefix = cleanRoot === "/" ? "/" : `${cleanRoot}/`;
+    if (cleanFull.startsWith(prefix)) {
+      const rel = cleanFull.slice(prefix.length).replace(/^\/+|\/+$/g, "");
+      if (rel && (!best || cleanRoot.length > best.root.length)) {
+        best = { root: cleanRoot, rel };
+      }
+    }
+  }
+  return best;
+}
+
+export function mergeModelPathConfig(
+  storeConfig: StoreConfig,
+  siteProfile?: SiteModelPathConfig | null,
+): StoreConfig {
+  const hasLiveProfile =
+    Boolean(siteProfile?.pathTemplate?.trim()) ||
+    Boolean(siteProfile?.pathOverrides && Object.keys(siteProfile.pathOverrides).length > 0);
+  if (!hasLiveProfile || !siteProfile) {
+    return storeConfig;
+  }
+  return {
+    ...storeConfig,
+    pathTemplate: siteProfile.pathTemplate?.trim() || storeConfig.pathTemplate,
+    pathOverrides: siteProfile.pathOverrides ?? {},
+    pathSource: siteProfile.pathSource || storeConfig.pathSource,
+  };
+}
+
+export function resolveModelPathFromConfig(params: {
+  repo: string;
+  modelDirs: string[];
+  pathTemplate?: string;
+  pathOverrides?: Record<string, string>;
+  catalogRepoModels?: Record<string, string>;
+  catalogModelName?: string;
+}): ResolvedModelPathPreview {
+  const cleanRepo = params.repo
+    .trim()
+    .replace(/^(ms|hf):\/\//i, "")
+    .replace(/^\/+|\/+$/g, "");
+  const fallbackRoot = params.modelDirs[0] ? cleanPosixPath(params.modelDirs[0]) : "";
+  const templateBaseDir = extractTemplateBaseDir(params.pathTemplate);
+  if (!cleanRepo) {
+    return {
+      targetDir: fallbackRoot,
+      targetSubdir: "",
+      renderedPath: "",
+      matchedOverride: false,
+      usedTemplate: Boolean(params.pathTemplate?.trim()),
+      outsideModelDirs: false,
+      templateBaseDir,
+    };
+  }
+
+  const slashIdx = cleanRepo.indexOf("/");
+  const org = slashIdx >= 0 ? cleanRepo.slice(0, slashIdx) : "";
+  const name = slashIdx >= 0 ? cleanRepo.slice(slashIdx + 1).replace(/^\/+|\/+$/g, "") : cleanRepo;
+  const catalogModelName =
+    params.catalogModelName?.trim() ||
+    params.catalogRepoModels?.[cleanRepo.toLowerCase()] ||
+    undefined;
+  const modelVar = catalogModelName || name;
+
+  const overrides = params.pathOverrides ?? {};
+  const overrideRaw =
+    (catalogModelName && overrides[catalogModelName]?.trim()) ||
+    overrides[cleanRepo]?.trim() ||
+    "";
+
+  let renderedPath = "";
+  let matchedOverride = false;
+  let usedTemplate = false;
+
+  if (overrideRaw) {
+    renderedPath = cleanPosixPath(overrideRaw);
+    matchedOverride = true;
+  } else if (params.pathTemplate?.trim()) {
+    const rendered = renderTemplateString(params.pathTemplate.trim(), {
+      hf: cleanRepo,
+      org,
+      name,
+      model: modelVar,
+    });
+    if (rendered) {
+      renderedPath = cleanPosixPath(rendered);
+      usedTemplate = true;
+    }
+  }
+
+  if (!renderedPath) {
+    const fallbackSubdir = suggestRepoSubdir(cleanRepo);
+    return {
+      targetDir: fallbackRoot,
+      targetSubdir: fallbackSubdir,
+      renderedPath: fallbackRoot && fallbackSubdir ? `${fallbackRoot}/${fallbackSubdir}` : fallbackSubdir,
+      matchedOverride: false,
+      usedTemplate: false,
+      outsideModelDirs: false,
+      templateBaseDir,
+      catalogModelName,
+    };
+  }
+
+  const matched = matchModelDir(renderedPath, params.modelDirs);
+  if (matched && isSafeRelativeSubdir(matched.rel)) {
+    return {
+      targetDir: matched.root,
+      targetSubdir: matched.rel,
+      renderedPath,
+      matchedOverride,
+      usedTemplate,
+      outsideModelDirs: false,
+      templateBaseDir,
+      catalogModelName,
+    };
+  }
+
+  let fallbackSubdir = suggestRepoSubdir(cleanRepo);
+  if (!matchedOverride && params.pathTemplate?.trim()) {
+    const tailRendered = renderTemplateString(extractTemplateTail(params.pathTemplate.trim()), {
+      hf: cleanRepo,
+      org,
+      name,
+      model: modelVar,
+    });
+    const cleanedTail = tailRendered ? cleanPosixPath(tailRendered).replace(/^\/+|\/+$/g, "") : "";
+    if (cleanedTail && isSafeRelativeSubdir(cleanedTail)) {
+      fallbackSubdir = cleanedTail;
+    }
+  } else {
+    const base = suggestSubdir(renderedPath);
+    if (base && isSafeRelativeSubdir(base)) {
+      fallbackSubdir = base;
+    }
+  }
+
+  return {
+    targetDir: fallbackRoot,
+    targetSubdir: fallbackSubdir,
+    renderedPath,
+    matchedOverride,
+    usedTemplate,
+    outsideModelDirs: true,
+    templateBaseDir,
+    catalogModelName,
+  };
 }
 
 export function hasNodeGPU(node?: NodeSummary): boolean {

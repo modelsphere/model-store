@@ -62,6 +62,7 @@ func TestScannerCompletenessAndStagingIgnored(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.ModelDirs = []string{root}
+	cfg.MinDepth = 1
 	cfg.Completeness.RequireStableWindow = config.Duration{Duration: 10 * time.Second}
 
 	sc := New(cfg, nil)
@@ -116,6 +117,7 @@ func TestScannerDiffusersAndDirectoryAliases(t *testing.T) {
 	}
 	cfg := config.Default()
 	cfg.ModelDirs = []string{root}
+	cfg.MinDepth = 1
 	cfg.MaxDepth = 10
 	snap := New(cfg, nil).Scan()
 	if len(snap.Models) != 4 {
@@ -241,5 +243,57 @@ func TestInspectRegistrationReadErrorsAreUnknown(t *testing.T) {
 	writeFileWithAge(t, filepath.Join(model, index), []byte(`{`), time.Minute)
 	if got := sc.InspectRegistration(model, "key", "model"); got.State != v1alpha1.StateIncomplete {
 		t.Fatalf("malformed index: %+v", got)
+	}
+}
+
+func TestScannerMinDepthRequiresOrgLayout(t *testing.T) {
+	root := t.TempDir()
+	age := time.Minute
+
+	// Depth-1 legacy models, Diffusers pipeline with subdirs, and tokenizer-only dir.
+	writeFileWithAge(t, filepath.Join(root, "Qwen3-8B", "config.json"), []byte(`{}`), age)
+	writeFileWithAge(t, filepath.Join(root, "Qwen3-8B", "model.safetensors"), []byte("weights"), age)
+	writeDiffusersFixture(t, filepath.Join(root, "MiniMax-H3"))
+	writeFileWithAge(t, filepath.Join(root, "Mistral-Small-4-hf-tokenizer", "config.json"), []byte(`{}`), age)
+	writeFileWithAge(t, filepath.Join(root, "Mistral-Small-4-hf-tokenizer", "tokenizer.json"), []byte(`{}`), age)
+
+	// Depth-2 <org>/<name> models (real dir, symlink alias to depth-1, and nested bundle).
+	if err := os.MkdirAll(filepath.Join(root, "Qwen"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../Qwen3-8B", filepath.Join(root, "Qwen", "Qwen3-8B")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "MiniMaxAI"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../MiniMax-H3", filepath.Join(root, "MiniMaxAI", "MiniMax-H3")); err != nil {
+		t.Fatal(err)
+	}
+	writeFileWithAge(t, filepath.Join(root, "phanmovie", "LTX-2.5", "diffusion_models", "ltx.safetensors"), []byte("weights"), age)
+	writeFileWithAge(t, filepath.Join(root, "phanmovie", "LTX-2.5", "vae", "vae.safetensors"), []byte("weights"), age)
+	writeFileWithAge(t, filepath.Join(root, "phanmovie", "LTX-2.5", "configuration.json"), []byte(`{}`), age)
+
+	// Default config enforces minDepth=2, maxDepth=2 (<org>/<name>) without manual config.
+	cfg := config.Default()
+	cfg.ModelDirs = []string{root}
+	cfg.Completeness.RequireStableWindow.Duration = 0
+
+	snap := New(cfg, nil).Scan()
+	wantReady := []string{"Qwen/Qwen3-8B", "MiniMaxAI/MiniMax-H3", "phanmovie/LTX-2.5"}
+	if len(snap.Models) != len(wantReady) {
+		t.Fatalf("got %d models (%v), want only %v", len(snap.Models), snap.SortedKeys(), wantReady)
+	}
+	for _, rel := range wantReady {
+		m, ok := snap.Models[labelkey.Encode(rel)]
+		if !ok || m.State != v1alpha1.StateReady {
+			t.Fatalf("expected %q ready, got %+v (ok=%v)", rel, m, ok)
+		}
+	}
+	// Ensure depth-1 models and MiniMax-H3 internal component folders were NOT reported.
+	for _, forbidden := range []string{"Qwen3-8B", "MiniMax-H3", "MiniMax-H3/FL2VA", "MiniMax-H3/vae", "Mistral-Small-4-hf-tokenizer"} {
+		if _, found := snap.Models[labelkey.Encode(forbidden)]; found {
+			t.Fatalf("unexpected model %q reported under minDepth=2", forbidden)
+		}
 	}
 }

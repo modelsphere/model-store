@@ -252,6 +252,7 @@ func TestReconcilerPreservesFailedDeletion(t *testing.T) {
 			ctx := context.Background()
 			cfg := config.Default()
 			cfg.ModelDirs = []string{t.TempDir()}
+			cfg.MinDepth = 1
 			cfg.Completeness.RequireStableWindow = config.Duration{Duration: 0}
 			modelPath := filepath.Join(cfg.ModelDirs[0], "model")
 			if err := os.MkdirAll(modelPath, 0o755); err != nil {

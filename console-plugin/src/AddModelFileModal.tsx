@@ -37,6 +37,7 @@ import {
 } from "@modelsphere/ui";
 import {
   describeNodeAgentIssue,
+  extractTemplateBaseDir,
   formatBytes,
   formatCompactCount,
   formatRelativeTime,
@@ -44,7 +45,7 @@ import {
   isNodeAgentHealthy,
   pickPreferredNode,
   previewLabelKey,
-  suggestRepoSubdir,
+  resolveModelPathFromConfig,
   suggestSubdir,
   type HubModel,
   type HubReadmeResponse,
@@ -113,6 +114,7 @@ export function AddModelFileModal({
   const [customRepo, setCustomRepo] = useState("");
   const [selectedNode, setSelectedNode] = useState(() => pickPreferredNode(nodes));
   const [targetDir, setTargetDir] = useState(storeConfig.modelDirs[0] ?? "");
+  const [targetDirTouched, setTargetDirTouched] = useState(false);
   const [targetSubdir, setTargetSubdir] = useState("");
   const [subdirTouched, setSubdirTouched] = useState(false);
   const [localPath, setLocalPath] = useState("");
@@ -138,6 +140,7 @@ export function AddModelFileModal({
       setTotalModels(0);
       setSearchError("");
       setCustomRepo("");
+      setTargetDirTouched(false);
       setTargetSubdir("");
       setSubdirTouched(false);
     }
@@ -157,11 +160,23 @@ export function AddModelFileModal({
   const rootDirs = currentNode?.modelDirs.length
     ? currentNode.modelDirs
     : storeConfig.modelDirs;
+  const activeRepo = selectedModel?.id ?? customRepo;
+  const resolvedPath = resolveModelPathFromConfig({
+    repo: activeRepo,
+    modelDirs: rootDirs,
+    pathTemplate: storeConfig.pathTemplate,
+    pathOverrides: storeConfig.pathOverrides,
+    catalogRepoModels: storeConfig.catalogRepoModels,
+  });
+
   useEffect(() => {
-    setTargetDir((current) =>
-      rootDirs.includes(current) ? current : (rootDirs[0] ?? ""),
-    );
-  }, [rootDirs]);
+    setTargetDir((current) => {
+      if (!targetDirTouched && resolvedPath.targetDir && rootDirs.includes(resolvedPath.targetDir)) {
+        return resolvedPath.targetDir;
+      }
+      return rootDirs.includes(current) ? current : (rootDirs[0] ?? "");
+    });
+  }, [rootDirs, resolvedPath.targetDir, targetDirTouched]);
 
   useEffect(() => {
     if (!open || !isHubSource || !storeConfig.downloaderEnabled) return;
@@ -266,10 +281,9 @@ export function AddModelFileModal({
     return () => ctrl.abort();
   }, [open, storeConfig.downloaderEnabled, source, selectedModel?.id, api]);
 
-  const activeRepo = selectedModel?.id ?? customRepo;
   useEffect(() => {
-    if (!subdirTouched) setTargetSubdir(suggestRepoSubdir(activeRepo));
-  }, [activeRepo, subdirTouched]);
+    if (!subdirTouched) setTargetSubdir(resolvedPath.targetSubdir);
+  }, [resolvedPath.targetSubdir, subdirTouched]);
 
   const currentDisk =
     currentNode?.disks?.find((disk) => disk.path === targetDir) ??
@@ -281,10 +295,21 @@ export function AddModelFileModal({
     localPath.trim().replace(/\/+$/, "") ||
     (localPath.trim().startsWith("/") ? "/" : "");
   const localModelName = localName.trim() || suggestSubdir(cleanLocalPath);
-  const scanDirs = rootDirs;
+  const localPathPlaceholder = `${(
+    extractTemplateBaseDir(storeConfig.pathTemplate) ||
+    rootDirs[0] ||
+    "/data/model"
+  ).replace(/\/+$/, "")}/Qwen/Qwen3-32B`;
+  const hasSitePathConfig = Boolean(
+    storeConfig.pathTemplate?.trim() ||
+      (storeConfig.pathOverrides && Object.keys(storeConfig.pathOverrides).length > 0),
+  );
+  const sitePathOriginLabel = storeConfig.pathSource?.startsWith("site-profile")
+    ? "来自站点配置"
+    : "来自配置";
   const inScanDirs =
     cleanLocalPath.startsWith("/") &&
-    scanDirs.some((dir) => {
+    rootDirs.some((dir) => {
       const root = dir.replace(/\/+$/, "");
       return cleanLocalPath === root || cleanLocalPath.startsWith(`${root}/`);
     });
@@ -505,6 +530,7 @@ export function AddModelFileModal({
                     setQuery("");
                     setDebouncedQuery("");
                     setPage(1);
+                    setTargetDirTouched(false);
                     setTargetSubdir("");
                     setSubdirTouched(false);
                   }}
@@ -524,7 +550,7 @@ export function AddModelFileModal({
                   <div className="mstore:space-y-5">
                     <p className="mstore:text-sm mstore:leading-relaxed mstore:text-muted-foreground">
                       注册节点上已存在的模型目录，无需复制或下载文件。目录可以位于默认扫描目录（
-                      {scanDirs.length ? scanDirs.join("、") : "/data/model"}
+                      {rootDirs.length ? rootDirs.join("、") : "/data/model"}
                       ）之外；添加后会显示在模型文件列表中，并尝试关联模型库（Catalog）中的模型及配方，推理部署时自动锁定到所选节点。
                     </p>
                     {!storeConfig.downloaderEnabled && (
@@ -547,7 +573,7 @@ export function AddModelFileModal({
                           setLocalPath(value);
                           if (!nameTouched) setLocalName(suggestSubdir(value));
                         }}
-                        placeholder="/data/weights/Qwen3-32B"
+                        placeholder={localPathPlaceholder}
                         aria-invalid={
                           !!localPath.trim() &&
                           !localPath.trim().startsWith("/")
@@ -735,6 +761,7 @@ export function AddModelFileModal({
                           aria-pressed={selectedModel?.id === model.id}
                           onClick={() => {
                             setSelectedModel(model);
+                            setTargetDirTouched(false);
                             setSubdirTouched(false);
                           }}
                         >
@@ -848,6 +875,7 @@ export function AddModelFileModal({
                           value={customRepo}
                           onChange={(event) => {
                             setCustomRepo(event.currentTarget.value);
+                            setTargetDirTouched(false);
                             setSubdirTouched(false);
                           }}
                           placeholder="Qwen/Qwen3-32B"
@@ -860,7 +888,10 @@ export function AddModelFileModal({
                         <Select
                           value={targetDir}
                           onValueChange={(value) => {
-                            if (value) setTargetDir(value);
+                            if (value) {
+                              setTargetDir(value);
+                              setTargetDirTouched(true);
+                            }
                           }}
                         >
                           <SelectTrigger id="mstore-root" className="mstore:w-full">
@@ -893,11 +924,41 @@ export function AddModelFileModal({
                           </TooltipTrigger>
                           <TooltipContent>
                             模型根目录 {targetDir}{" "}
-                            内的相对子目录。下载临时文件保存在同盘的{" "}
+                            内的相对子目录
+                            {storeConfig.pathTemplate
+                              ? `（默认按站点配置模板 ${storeConfig.pathTemplate} 生成）`
+                              : ""}
+                            。下载临时文件保存在同盘的{" "}
                             {storeConfig.stagingDirName || ".staging"}{" "}
                             下，完成后生效。
                           </TooltipContent>
                         </Tooltip>
+                        {resolvedPath.matchedOverride && (
+                          <Badge variant="secondary" className="mstore:ml-1">
+                            命中路径覆盖
+                          </Badge>
+                        )}
+                        {(subdirTouched || targetDirTouched) &&
+                          hasSitePathConfig &&
+                          Boolean(activeRepo.trim()) && (
+                            <button
+                              type="button"
+                              className="mstore:ml-auto mstore:text-xs mstore:text-primary mstore:hover:underline"
+                              onClick={() => {
+                                setTargetDirTouched(false);
+                                setSubdirTouched(false);
+                                if (
+                                  resolvedPath.targetDir &&
+                                  rootDirs.includes(resolvedPath.targetDir)
+                                ) {
+                                  setTargetDir(resolvedPath.targetDir);
+                                }
+                                setTargetSubdir(resolvedPath.targetSubdir);
+                              }}
+                            >
+                              恢复模板路径
+                            </button>
+                          )}
                       </div>
                       <Input
                         id="mstore-target-subdir"
@@ -906,11 +967,26 @@ export function AddModelFileModal({
                           setTargetSubdir(event.currentTarget.value);
                           setSubdirTouched(true);
                         }}
-                        placeholder="Qwen/Qwen3-32B"
+                        placeholder={resolvedPath.targetSubdir || "Qwen/Qwen3-32B"}
                       />
                     </div>
+                    {resolvedPath.outsideModelDirs && resolvedPath.renderedPath && (
+                      <Alert variant="warning">
+                        <AlertDescription className="mstore:break-words mstore:text-xs">
+                          站点配置推导路径为{" "}
+                          <span className="mstore:font-mono">{resolvedPath.renderedPath}</span>
+                          ，不在当前已挂载的模型根目录（
+                          <span className="mstore:font-mono">{rootDirs.join("、")}</span>
+                          ）内，已回退到当前目录。请检查站点配置路径模板或 model-store 的{" "}
+                          <span className="mstore:font-mono">modelDirs</span>。
+                        </AlertDescription>
+                      </Alert>
+                    )}
                     <dl className="mstore-config-preview mstore-target-preview">
                       {[
+                        ...(storeConfig.pathTemplate
+                          ? [[`路径模板（${sitePathOriginLabel}）`, storeConfig.pathTemplate]]
+                          : []),
                         ["最终路径", finalPath],
                         ["临时目录", stagingPath],
                         [

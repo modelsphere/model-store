@@ -178,3 +178,60 @@ func TestStandaloneSafetensors(t *testing.T) {
 		})
 	}
 }
+
+func TestNestedSafetensorsAndGGUFCompleteness(t *testing.T) {
+	t.Run("multi-component nested safetensors bundle is ready", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFileWithAge(t, filepath.Join(dir, "configuration.json"), []byte(`{}`), time.Minute)
+		writeFileWithAge(t, filepath.Join(dir, "diffusion_models", "ltx-2.5-transformer.safetensors"), []byte("weights"), time.Minute)
+		writeFileWithAge(t, filepath.Join(dir, "vae", "ltx-2.5-vae.safetensors"), []byte("weights"), time.Minute)
+		writeFileWithAge(t, filepath.Join(dir, "text_encoders", "gemma4.safetensors"), []byte("weights"), time.Minute)
+		writeFileWithAge(t, filepath.Join(dir, "._____temp", "partial.part"), []byte("ignored"), 0)
+
+		cfg := config.Default().Completeness
+		cfg.RequireStableWindow.Duration = 10 * time.Second
+		got := CheckCompleteness(dir, cfg, time.Now())
+		if got.State != v1alpha1.StateReady || got.Format != "safetensors" {
+			t.Fatalf("got %+v, want ready safetensors", got)
+		}
+	})
+
+	t.Run("nested safetensors with missing indexed shard is incomplete", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFileWithAge(t, filepath.Join(dir, "transformer", "model.safetensors.index.json"), []byte(`{"weight_map":{"a":"s1.safetensors","b":"s2.safetensors"}}`), time.Minute)
+		writeFileWithAge(t, filepath.Join(dir, "transformer", "s1.safetensors"), []byte("one"), time.Minute)
+
+		cfg := config.Default().Completeness
+		cfg.RequireStableWindow.Duration = 0
+		got := CheckCompleteness(dir, cfg, time.Now())
+		if got.State != v1alpha1.StateIncomplete || !strings.Contains(got.Message, "missing 1/2 shards") {
+			t.Fatalf("got %+v, want incomplete missing shard", got)
+		}
+	})
+
+	t.Run("nested gguf is ready while empty or temp-marked nested weights are incomplete", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFileWithAge(t, filepath.Join(dir, "quant", "model-q4.gguf"), []byte("gguf"), time.Minute)
+		cfg := config.Default().Completeness
+		cfg.RequireStableWindow.Duration = 0
+		if got := CheckCompleteness(dir, cfg, time.Now()); got.State != v1alpha1.StateReady || got.Format != "gguf" {
+			t.Fatalf("nested gguf got %+v, want ready gguf", got)
+		}
+
+		writeFileWithAge(t, filepath.Join(dir, "quant", "model-q4.gguf.part"), []byte("partial"), time.Minute)
+		if got := CheckCompleteness(dir, cfg, time.Now()); got.State != v1alpha1.StateIncomplete {
+			t.Fatalf("nested gguf with temp file got %+v, want incomplete", got)
+		}
+	})
+
+	t.Run("tokenizer-only directory without weights remains incomplete", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFileWithAge(t, filepath.Join(dir, "config.json"), []byte(`{}`), time.Minute)
+		writeFileWithAge(t, filepath.Join(dir, "tokenizer.json"), []byte(`{}`), time.Minute)
+		cfg := config.Default().Completeness
+		cfg.RequireStableWindow.Duration = 0
+		if got := CheckCompleteness(dir, cfg, time.Now()); got.State != v1alpha1.StateIncomplete {
+			t.Fatalf("tokenizer-only dir got %+v, want incomplete", got)
+		}
+	})
+}

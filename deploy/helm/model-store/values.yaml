@@ -59,6 +59,8 @@ config:
   labelPrefix: model.modelsphere.dev
   scanInterval: 60s
   debounceInterval: 3s
+  # Defaults to <org>/<name> layout (depth 2). Set minDepth: 1 if flat /<name> dirs should also be scanned.
+  minDepth: 2
   maxDepth: 2
   defaultCatalogScheme: ms
   catalogs:

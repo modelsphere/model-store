@@ -66,6 +66,48 @@ labelPrefix: modelsphere.dev/model
 `)); err == nil {
 		t.Fatalf("expected error for labelPrefix containing slash")
 	}
+	if _, err := Parse([]byte(`
+modelDir: /data/model
+minDepth: 3
+maxDepth: 2
+`)); err == nil {
+		t.Fatalf("expected error when minDepth exceeds maxDepth")
+	}
+	if _, err := Parse([]byte(`
+modelDir: /data/model
+minDepth: 6
+maxDepth: 6
+`)); err == nil {
+		t.Fatalf("expected error when minDepth exceeds 5")
+	}
+	cfg, err := Parse([]byte(`
+modelDir: /mnt/disk0/models
+minDepth: 2
+maxDepth: 2
+`))
+	if err != nil {
+		t.Fatalf("expected valid minDepth=2 maxDepth=2, got %v", err)
+	}
+	if cfg.MinDepth != 2 || cfg.MaxDepth != 2 {
+		t.Fatalf("got minDepth=%d maxDepth=%d, want 2/2", cfg.MinDepth, cfg.MaxDepth)
+	}
+	flatCfg, err := Parse([]byte(`
+modelDir: /mnt/disk0/models
+maxDepth: 1
+`))
+	if err != nil {
+		t.Fatalf("expected valid maxDepth=1 without explicit minDepth, got %v", err)
+	}
+	if flatCfg.MinDepth != 1 || flatCfg.MaxDepth != 1 {
+		t.Fatalf("got minDepth=%d maxDepth=%d, want 1/1", flatCfg.MinDepth, flatCfg.MaxDepth)
+	}
+	defaultCfg, err := Parse([]byte(`modelDir: /mnt/disk0/models`))
+	if err != nil {
+		t.Fatalf("Parse default failed: %v", err)
+	}
+	if defaultCfg.MinDepth != 2 || defaultCfg.MaxDepth != 2 {
+		t.Fatalf("default depth = %d/%d, want 2/2", defaultCfg.MinDepth, defaultCfg.MaxDepth)
+	}
 }
 
 func TestParseZeroDisableableDefaults(t *testing.T) {

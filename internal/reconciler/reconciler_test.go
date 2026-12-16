@@ -90,6 +90,7 @@ func TestReconcilerEndToEndPhase1AndPhase2(t *testing.T) {
 		},
 	)
 
+	cfg.MinDepth = 1
 	sc := scanner.New(cfg, nil)
 	res := resolver.NewChainResolver(cfg, dynClient, kubeClient, "modelsphere-system")
 	notifyCh := make(chan struct{}, 20)

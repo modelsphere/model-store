@@ -38,6 +38,12 @@ type Config struct {
 	// DebounceInterval batches bursts of fsnotify events (default: 3s).
 	DebounceInterval Duration `yaml:"debounceInterval,omitempty"`
 
+	// MinDepth sets the minimum directory depth under each modelDir treated as a
+	// model leaf (1 = allow /data/model/<name>, 2 = require /data/model/<org>/<name>;
+	// default: 2, clamped to maxDepth when maxDepth == 1). Directories shallower
+	// than minDepth are traversed as grouping directories only and never reported as models.
+	MinDepth int `yaml:"minDepth,omitempty"`
+
 	// MaxDepth limits nested model directory scanning under each modelDir
 	// (1 = /data/model/<name>, 2 = also /data/model/<org>/<name>; default: 2).
 	MaxDepth int `yaml:"maxDepth,omitempty"`
@@ -158,6 +164,7 @@ func Default() *Config {
 		LabelPrefix:          v1alpha1.DefaultLabelPrefix,
 		ScanInterval:         Duration{60 * time.Second},
 		DebounceInterval:     Duration{3 * time.Second},
+		MinDepth:             2,
 		MaxDepth:             2,
 		DefaultCatalogScheme: "hf",
 		Completeness: CompletenessConfig{
@@ -251,6 +258,9 @@ func (c *Config) ApplyDefaults() {
 	if c.MaxDepth <= 0 {
 		c.MaxDepth = def.MaxDepth
 	}
+	if c.MinDepth <= 0 {
+		c.MinDepth = min(def.MinDepth, c.MaxDepth)
+	}
 	if strings.TrimSpace(c.DefaultCatalogScheme) == "" {
 		c.DefaultCatalogScheme = def.DefaultCatalogScheme
 	}
@@ -310,8 +320,14 @@ func (c *Config) Validate() error {
 	if strings.Contains(c.LabelPrefix, "/") {
 		return fmt.Errorf("labelPrefix %q must not contain '/'", c.LabelPrefix)
 	}
+	if c.MinDepth < 1 || c.MinDepth > 5 {
+		return fmt.Errorf("minDepth %d must be between 1 and 5", c.MinDepth)
+	}
 	if c.MaxDepth < 1 || c.MaxDepth > 5 {
 		return fmt.Errorf("maxDepth %d must be between 1 and 5", c.MaxDepth)
+	}
+	if c.MinDepth > c.MaxDepth {
+		return fmt.Errorf("minDepth %d must not exceed maxDepth %d", c.MinDepth, c.MaxDepth)
 	}
 	// StagingDirName must be a single relative segment (no path traversal or absolute path)
 	// so staging is guaranteed to stay inside the user-configured modelDir.

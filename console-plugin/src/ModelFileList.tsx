@@ -59,6 +59,7 @@ import {
   formatSpeed,
   hasNodeGPU,
   isNodeAgentHealthy,
+  mergeModelPathConfig,
   updateTransferSample,
   type AgentLogsResponse,
   type ModelFileItem,
@@ -66,6 +67,7 @@ import {
   type ModelTask,
   type ModelStoreApi,
   type NodeSummary,
+  type SiteModelPathConfig,
   type SourceProvider,
   type StoreConfig,
   type TransferSample,
@@ -134,6 +136,7 @@ interface ToastNotice {
 
 export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: ModelFileListProps) {
   const [storeConfig, setStoreConfig] = useState<StoreConfig>(DEFAULT_CONFIG);
+  const [siteProfile, setSiteProfile] = useState<SiteModelPathConfig | null>(null);
   const [nodes, setNodes] = useState<NodeSummary[]>([]);
   const [items, setItems] = useState<ModelFileItem[]>([]);
   const [tasks, setTasks] = useState<ModelTask[]>([]);
@@ -286,8 +289,37 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
       .catch(() => {
         // fall back to DEFAULT_CONFIG
       });
+    if (api.getSiteProfile) {
+      void api
+        .getSiteProfile(ctrl.signal)
+        .then((profile) => {
+          if (!ctrl.signal.aborted && profile) setSiteProfile(profile);
+        })
+        .catch(() => {
+          // optional when swiss site-profile endpoint is unavailable
+        });
+    }
     return () => ctrl.abort();
   }, [api]);
+
+  useEffect(() => {
+    if (!addModal.open || !api.getSiteProfile) return;
+    const ctrl = new AbortController();
+    void api
+      .getSiteProfile(ctrl.signal)
+      .then((profile) => {
+        if (!ctrl.signal.aborted && profile) setSiteProfile(profile);
+      })
+      .catch(() => {
+        // keep last known site profile
+      });
+    return () => ctrl.abort();
+  }, [addModal.open, api]);
+
+  const effectiveStoreConfig = useMemo(
+    () => mergeModelPathConfig(storeConfig, siteProfile),
+    [storeConfig, siteProfile],
+  );
 
   const nodeMap = useMemo(
     () => new Map(nodes.map((node) => [node.name, node])),
@@ -1090,7 +1122,7 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
         api={api}
         nodes={nodes}
         existingItems={items}
-        storeConfig={storeConfig}
+        storeConfig={effectiveStoreConfig}
         onClose={() => setAddModal((cur) => ({ ...cur, open: false }))}
         onCreated={(summary?: CreatedModelSummary) => {
           setPage(1);

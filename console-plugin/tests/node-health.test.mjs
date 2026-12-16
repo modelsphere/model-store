@@ -3,11 +3,14 @@ import test from "node:test";
 import {
   describeNodeAgentIssue,
   detectTaskTransitions,
+  extractTemplateBaseDir,
   formatEta,
   formatSpeed,
   hasNodeGPU,
   isNodeAgentHealthy,
+  mergeModelPathConfig,
   pickPreferredNode,
+  resolveModelPathFromConfig,
   suggestRepoSubdir,
   updateTransferSample,
 } from "../src/api.ts";
@@ -79,6 +82,79 @@ test("suggestRepoSubdir preserves <org>/<repo> convention for hub models", () =>
   assert.equal(suggestRepoSubdir("/Qwen/Qwen3.6-35B-A3B/"), "Qwen/Qwen3.6-35B-A3B");
   assert.equal(suggestRepoSubdir("single-model"), "single-model");
   assert.equal(suggestRepoSubdir(""), "");
+});
+
+test("resolveModelPathFromConfig follows site-profile pathTemplate, overrides, and modelDirs", () => {
+  const dirs = ["/mnt/disk0/models", "/mnt/disk1/models"];
+
+  const orgName = resolveModelPathFromConfig({
+    repo: "Qwen/Qwen3.6-35B-A3B",
+    modelDirs: dirs,
+    pathTemplate: "/mnt/disk0/models/{{org}}/{{name}}",
+  });
+  assert.equal(orgName.targetDir, "/mnt/disk0/models");
+  assert.equal(orgName.targetSubdir, "Qwen/Qwen3.6-35B-A3B");
+  assert.equal(orgName.outsideModelDirs, false);
+  assert.equal(orgName.usedTemplate, true);
+
+  const nameOnly = resolveModelPathFromConfig({
+    repo: "Qwen/Qwen3.6-35B-A3B",
+    modelDirs: dirs,
+    pathTemplate: "/mnt/disk0/models/{{name}}",
+  });
+  assert.equal(nameOnly.targetDir, "/mnt/disk0/models");
+  assert.equal(nameOnly.targetSubdir, "Qwen3.6-35B-A3B");
+  assert.equal(nameOnly.outsideModelDirs, false);
+
+  const byModel = resolveModelPathFromConfig({
+    repo: "Qwen/Qwen3-32B",
+    modelDirs: dirs,
+    pathTemplate: "/mnt/disk1/models/{{model}}",
+    catalogRepoModels: { "qwen/qwen3-32b": "qwen3-32b" },
+  });
+  assert.equal(byModel.targetDir, "/mnt/disk1/models");
+  assert.equal(byModel.targetSubdir, "qwen3-32b");
+
+  const overrideHit = resolveModelPathFromConfig({
+    repo: "Qwen/Qwen3-32B",
+    modelDirs: dirs,
+    pathTemplate: "/mnt/disk0/models/{{org}}/{{name}}",
+    pathOverrides: { "qwen3-32b": "/mnt/disk1/models/custom/qwen3" },
+    catalogRepoModels: { "qwen/qwen3-32b": "qwen3-32b" },
+  });
+  assert.equal(overrideHit.matchedOverride, true);
+  assert.equal(overrideHit.targetDir, "/mnt/disk1/models");
+  assert.equal(overrideHit.targetSubdir, "custom/qwen3");
+
+  const outside = resolveModelPathFromConfig({
+    repo: "Qwen/Qwen3-32B",
+    modelDirs: ["/mnt/disk0/models"],
+    pathTemplate: "/mnt/nvme/weights/{{org}}/{{name}}",
+  });
+  assert.equal(outside.outsideModelDirs, true);
+  assert.equal(outside.renderedPath, "/mnt/nvme/weights/Qwen/Qwen3-32B");
+  assert.equal(outside.targetDir, "/mnt/disk0/models");
+  assert.equal(outside.targetSubdir, "Qwen/Qwen3-32B");
+  assert.equal(extractTemplateBaseDir("/mnt/nvme/weights/{{org}}/{{name}}"), "/mnt/nvme/weights");
+
+  const merged = mergeModelPathConfig(
+    {
+      modelDirs: ["/mnt/disk0/models"],
+      labelPrefix: "model.modelsphere.dev",
+      stagingDirName: ".staging",
+      downloaderEnabled: true,
+      defaultCatalogScheme: "ms",
+      pathTemplate: "/mnt/disk0/models/{{name}}",
+      pathOverrides: { stale: "/mnt/disk0/models/stale" },
+    },
+    {
+      pathTemplate: "/mnt/disk0/models/{{org}}/{{name}}",
+      pathSource: "site-profile:swiss-system/swissd-profile",
+    },
+  );
+  assert.equal(merged.pathTemplate, "/mnt/disk0/models/{{org}}/{{name}}");
+  assert.deepEqual(merged.pathOverrides, {});
+  assert.equal(merged.pathSource, "site-profile:swiss-system/swissd-profile");
 });
 
 test("updateTransferSample, formatSpeed, and formatEta compute smoothed speed and remaining time", () => {
