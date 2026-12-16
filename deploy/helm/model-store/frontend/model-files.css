@@ -45,11 +45,11 @@
   .mstore\:mt-0\.5 {
     margin-top: calc(var(--spacing, 0.25rem) * 0.5);
   }
+  .mstore\:mt-1 {
+    margin-top: var(--spacing, 0.25rem);
+  }
   .mstore\:mt-2\.5 {
     margin-top: calc(var(--spacing, 0.25rem) * 2.5);
-  }
-  .mstore\:mt-4 {
-    margin-top: calc(var(--spacing, 0.25rem) * 4);
   }
   .mstore\:mr-1 {
     margin-right: var(--spacing, 0.25rem);
@@ -63,11 +63,17 @@
   .mstore\:mr-auto {
     margin-right: auto;
   }
+  .mstore\:mb-1 {
+    margin-bottom: var(--spacing, 0.25rem);
+  }
   .mstore\:mb-2 {
     margin-bottom: calc(var(--spacing, 0.25rem) * 2);
   }
   .mstore\:mb-3 {
     margin-bottom: calc(var(--spacing, 0.25rem) * 3);
+  }
+  .mstore\:ml-0\.5 {
+    margin-left: calc(var(--spacing, 0.25rem) * 0.5);
   }
   .mstore\:ml-1 {
     margin-left: var(--spacing, 0.25rem);
@@ -86,6 +92,10 @@
   }
   .mstore\:inline-flex {
     display: inline-flex;
+  }
+  .mstore\:size-1\.5 {
+    width: calc(var(--spacing, 0.25rem) * 1.5);
+    height: calc(var(--spacing, 0.25rem) * 1.5);
   }
   .mstore\:size-3 {
     width: calc(var(--spacing, 0.25rem) * 3);
@@ -113,6 +123,9 @@
   .mstore\:h-2 {
     height: calc(var(--spacing, 0.25rem) * 2);
   }
+  .mstore\:h-4 {
+    height: calc(var(--spacing, 0.25rem) * 4);
+  }
   .mstore\:h-6 {
     height: calc(var(--spacing, 0.25rem) * 6);
   }
@@ -134,6 +147,12 @@
   .mstore\:min-h-0 {
     min-height: 0px;
   }
+  .mstore\:w-16 {
+    width: calc(var(--spacing, 0.25rem) * 16);
+  }
+  .mstore\:w-28 {
+    width: calc(var(--spacing, 0.25rem) * 28);
+  }
   .mstore\:w-32 {
     width: calc(var(--spacing, 0.25rem) * 32);
   }
@@ -149,6 +168,9 @@
   .mstore\:w-96 {
     width: calc(var(--spacing, 0.25rem) * 96);
   }
+  .mstore\:w-fit {
+    width: fit-content;
+  }
   .mstore\:w-full {
     width: 100%;
   }
@@ -158,8 +180,14 @@
   .mstore\:max-w-full {
     max-width: 100%;
   }
+  .mstore\:max-w-xs {
+    max-width: var(--container-xs, 20rem);
+  }
   .mstore\:min-w-0 {
     min-width: 0px;
+  }
+  .mstore\:min-w-\[160px\] {
+    min-width: 160px;
   }
   .mstore\:flex-1 {
     flex: 1;
@@ -206,6 +234,9 @@
   }
   .mstore\:justify-between {
     justify-content: space-between;
+  }
+  .mstore\:justify-end {
+    justify-content: flex-end;
   }
   .mstore\:gap-0 {
     gap: 0px;
@@ -312,12 +343,28 @@
   .mstore\:border-border {
     border-color: var(--border);
   }
+  .mstore\:border-border\/60 {
+    border-color: var(--border);
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    .mstore\:border-border\/60 {
+      border-color: color-mix(in oklab, var(--border) 60%, transparent);
+    }
+  }
   .mstore\:border-border\/70 {
     border-color: var(--border);
   }
   @supports (color: color-mix(in lab, red, red)) {
     .mstore\:border-border\/70 {
       border-color: color-mix(in oklab, var(--border) 70%, transparent);
+    }
+  }
+  .mstore\:border-destructive\/25 {
+    border-color: var(--destructive);
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    .mstore\:border-destructive\/25 {
+      border-color: color-mix(in oklab, var(--destructive) 25%, transparent);
     }
   }
   .mstore\:border-destructive\/50 {
@@ -336,8 +383,22 @@
       border-color: color-mix(in oklab, var(--color-emerald-500, oklch(69.6% 0.17 162.48)) 40%, transparent);
     }
   }
+  .mstore\:border-primary\/40 {
+    border-color: var(--primary);
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    .mstore\:border-primary\/40 {
+      border-color: color-mix(in oklab, var(--primary) 40%, transparent);
+    }
+  }
   .mstore\:bg-background {
     background-color: var(--background);
+  }
+  .mstore\:bg-card {
+    background-color: var(--card);
+  }
+  .mstore\:bg-destructive {
+    background-color: var(--destructive);
   }
   .mstore\:bg-destructive\/5 {
     background-color: var(--destructive);
@@ -347,8 +408,22 @@
       background-color: color-mix(in oklab, var(--destructive) 5%, transparent);
     }
   }
+  .mstore\:bg-info {
+    background-color: var(--info);
+  }
   .mstore\:bg-muted {
     background-color: var(--muted);
+  }
+  .mstore\:bg-muted-foreground {
+    background-color: var(--muted-foreground);
+  }
+  .mstore\:bg-muted-foreground\/50 {
+    background-color: var(--muted-foreground);
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    .mstore\:bg-muted-foreground\/50 {
+      background-color: color-mix(in oklab, var(--muted-foreground) 50%, transparent);
+    }
   }
   .mstore\:bg-muted\/20 {
     background-color: var(--muted);
@@ -358,12 +433,12 @@
       background-color: color-mix(in oklab, var(--muted) 20%, transparent);
     }
   }
-  .mstore\:bg-muted\/30 {
+  .mstore\:bg-muted\/25 {
     background-color: var(--muted);
   }
   @supports (color: color-mix(in lab, red, red)) {
-    .mstore\:bg-muted\/30 {
-      background-color: color-mix(in oklab, var(--muted) 30%, transparent);
+    .mstore\:bg-muted\/25 {
+      background-color: color-mix(in oklab, var(--muted) 25%, transparent);
     }
   }
   .mstore\:bg-muted\/40 {
@@ -372,6 +447,14 @@
   @supports (color: color-mix(in lab, red, red)) {
     .mstore\:bg-muted\/40 {
       background-color: color-mix(in oklab, var(--muted) 40%, transparent);
+    }
+  }
+  .mstore\:bg-muted\/45 {
+    background-color: var(--muted);
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    .mstore\:bg-muted\/45 {
+      background-color: color-mix(in oklab, var(--muted) 45%, transparent);
     }
   }
   .mstore\:bg-primary {
@@ -384,6 +467,20 @@
     .mstore\:bg-primary\/5 {
       background-color: color-mix(in oklab, var(--primary) 5%, transparent);
     }
+  }
+  .mstore\:bg-primary\/10 {
+    background-color: var(--primary);
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    .mstore\:bg-primary\/10 {
+      background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+    }
+  }
+  .mstore\:bg-success {
+    background-color: var(--success);
+  }
+  .mstore\:bg-surface-page {
+    background-color: var(--surface-page);
   }
   .mstore\:p-0 {
     padding: 0px;
@@ -421,26 +518,56 @@
   .mstore\:px-2 {
     padding-inline: calc(var(--spacing, 0.25rem) * 2);
   }
+  .mstore\:px-2\.5 {
+    padding-inline: calc(var(--spacing, 0.25rem) * 2.5);
+  }
+  .mstore\:px-3\.5 {
+    padding-inline: calc(var(--spacing, 0.25rem) * 3.5);
+  }
   .mstore\:px-4 {
     padding-inline: calc(var(--spacing, 0.25rem) * 4);
+  }
+  .mstore\:px-5 {
+    padding-inline: calc(var(--spacing, 0.25rem) * 5);
   }
   .mstore\:py-0 {
     padding-block: 0px;
   }
+  .mstore\:py-0\.5 {
+    padding-block: calc(var(--spacing, 0.25rem) * 0.5);
+  }
   .mstore\:py-1 {
     padding-block: var(--spacing, 0.25rem);
+  }
+  .mstore\:py-1\.5 {
+    padding-block: calc(var(--spacing, 0.25rem) * 1.5);
+  }
+  .mstore\:py-2 {
+    padding-block: calc(var(--spacing, 0.25rem) * 2);
+  }
+  .mstore\:py-3 {
+    padding-block: calc(var(--spacing, 0.25rem) * 3);
   }
   .mstore\:py-3\.5 {
     padding-block: calc(var(--spacing, 0.25rem) * 3.5);
   }
+  .mstore\:py-4 {
+    padding-block: calc(var(--spacing, 0.25rem) * 4);
+  }
   .mstore\:py-8 {
     padding-block: calc(var(--spacing, 0.25rem) * 8);
+  }
+  .mstore\:pt-1 {
+    padding-top: var(--spacing, 0.25rem);
   }
   .mstore\:pt-2\.5 {
     padding-top: calc(var(--spacing, 0.25rem) * 2.5);
   }
-  .mstore\:pt-3 {
-    padding-top: calc(var(--spacing, 0.25rem) * 3);
+  .mstore\:pt-4 {
+    padding-top: calc(var(--spacing, 0.25rem) * 4);
+  }
+  .mstore\:pr-12 {
+    padding-right: calc(var(--spacing, 0.25rem) * 12);
   }
   .mstore\:pl-4 {
     padding-left: calc(var(--spacing, 0.25rem) * 4);
@@ -492,6 +619,9 @@
   .mstore\:break-all {
     word-break: break-all;
   }
+  .mstore\:whitespace-nowrap {
+    white-space: nowrap;
+  }
   .mstore\:whitespace-pre-wrap {
     white-space: pre-wrap;
   }
@@ -500,6 +630,9 @@
   }
   .mstore\:text-destructive {
     color: var(--destructive);
+  }
+  .mstore\:text-destructive-text {
+    color: var(--destructive-text);
   }
   .mstore\:text-emerald-600 {
     color: var(--color-emerald-600, oklch(59.6% 0.145 163.225));
@@ -513,6 +646,9 @@
   .mstore\:text-primary {
     color: var(--primary);
   }
+  .mstore\:text-success-text {
+    color: var(--success-text);
+  }
   .mstore\:tabular-nums {
     --tw-numeric-spacing: tabular-nums;
     font-variant-numeric: var(--tw-ordinal,) var(--tw-slashed-zero,) var(--tw-numeric-figure,) var(--tw-numeric-spacing,) var(--tw-numeric-fraction,);
@@ -520,9 +656,26 @@
   .mstore\:underline-offset-2 {
     text-underline-offset: 2px;
   }
+  .mstore\:opacity-80 {
+    opacity: 80%;
+  }
+  .mstore\:shadow-2xs {
+    --tw-shadow: 0 1px var(--tw-shadow-color, rgb(0 0 0 / 0.05));
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
   .mstore\:shadow-lg {
     --tw-shadow: 0 4px 6px -1px var(--tw-shadow-color, rgb(0 0 0 / 0.1)), 0 2px 4px -2px var(--tw-shadow-color, rgb(0 0 0 / 0.1));
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+  .mstore\:transition-all {
+    transition-property: all;
+    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function, cubic-bezier(0.4, 0, 0.2, 1)));
+    transition-duration: var(--tw-duration, var(--default-transition-duration, 150ms));
+  }
+  .mstore\:transition-colors {
+    transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --tw-gradient-from, --tw-gradient-via, --tw-gradient-to;
+    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function, cubic-bezier(0.4, 0, 0.2, 1)));
+    transition-duration: var(--tw-duration, var(--default-transition-duration, 150ms));
   }
   .mstore\:transition-transform {
     transition-property: transform, translate, scale, rotate;
@@ -530,6 +683,14 @@
     transition-duration: var(--tw-duration, var(--default-transition-duration, 150ms));
   }
   @media (hover: hover) {
+    .mstore\:hover\:border-foreground\/25:hover {
+      border-color: var(--foreground);
+    }
+    @supports (color: color-mix(in lab, red, red)) {
+      .mstore\:hover\:border-foreground\/25:hover {
+        border-color: color-mix(in oklab, var(--foreground) 25%, transparent);
+      }
+    }
     .mstore\:hover\:bg-muted:hover {
       background-color: var(--muted);
     }
