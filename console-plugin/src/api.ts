@@ -157,9 +157,12 @@ export interface SiteModelPathConfig {
   pathSource?: string;
 }
 
+export type LabelPublishPolicy = "ready" | "on-demand";
+
 export interface StoreConfig extends SiteModelPathConfig {
   modelDirs: string[];
   labelPrefix: string;
+  labelPublishPolicy?: LabelPublishPolicy;
   stagingDirName: string;
   downloaderEnabled: boolean;
   defaultCatalogScheme: string;

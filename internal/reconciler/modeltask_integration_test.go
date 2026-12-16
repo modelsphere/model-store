@@ -291,3 +291,31 @@ func TestModelTaskRetryKeepsFailedHistory(t *testing.T) {
 		t.Fatalf("retry result: %+v", got["task-retry"])
 	}
 }
+
+func TestLocalDiscoveredModelPublishesReadyLabelWithoutDemand(t *testing.T) {
+	f := newModelTaskFixture(t, nil)
+	modelPath := filepath.Join(f.cfg.ModelDirs[0], "local-ready")
+	writeTaskModel(t, modelPath)
+
+	if err := f.reconciler.ReconcileOnce(f.ctx, f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	node, err := f.kube.CoreV1().Nodes().Get(f.ctx, "task-node", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node.Labels[f.cfg.LabelPrefix+"/local-ready"] != "ready" {
+		t.Fatalf("expected ready label published without demand, got labels=%v", node.Labels)
+	}
+	u, err := f.dyn.Resource(v1alpha1.NodeModelGVR).Get(f.ctx, "task-node", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nm, err := v1alpha1.NodeModelFromUnstructured(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nm.Status.Models) != 1 || !nm.Status.Models[0].Scheduling.Eligible {
+		t.Fatalf("expected eligible=true in NodeModel status, got %+v", nm.Status.Models)
+	}
+}

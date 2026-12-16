@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/modelsphere/model-store/api/v1alpha1"
+	"github.com/modelsphere/model-store/internal/config"
 	"github.com/modelsphere/model-store/pkg/labelkey"
 )
 
@@ -48,16 +49,23 @@ func (r *Reconciler) applyScheduling(node *corev1.Node, nm *v1alpha1.NodeModel, 
 			delete(merged.DesiredLabels, label)
 			continue
 		}
-		eligible := demand.ServiceReferences > 0 || demand.DeploymentPlanned || demand.PrewarmRequested || demand.WakeOnDemand
-		if !eligible && previous[key].Eligible && r.cfg.LabelGracePeriod.Duration > 0 && node.Labels[label] == "ready" {
-			until := previous[key].GraceUntil
-			if until == nil {
-				until = v1alpha1.MetaTimePtr(now.Add(r.cfg.LabelGracePeriod.Duration))
+		var eligible bool
+		if r.cfg != nil && r.cfg.LabelPublishPolicy == config.LabelPublishPolicyOnDemand {
+			eligible = demand.ServiceReferences > 0 || demand.DeploymentPlanned || demand.PrewarmRequested || demand.WakeOnDemand
+			if !eligible && previous[key].Eligible && r.cfg.LabelGracePeriod.Duration > 0 && node.Labels[label] == "ready" {
+				until := previous[key].GraceUntil
+				if until == nil {
+					until = v1alpha1.MetaTimePtr(now.Add(r.cfg.LabelGracePeriod.Duration))
+				}
+				if now.Before(until.Time) {
+					eligible = true
+					entry.Scheduling.GraceUntil = until
+				}
 			}
-			if now.Before(until.Time) {
-				eligible = true
-				entry.Scheduling.GraceUntil = until
-			}
+		} else {
+			// Default ("ready") policy: every verified model on disk is schedulable
+			// unless it is blocked by deletion or explicitly evicted.
+			eligible = true
 		}
 		entry.Scheduling.Eligible = eligible
 		if !eligible {

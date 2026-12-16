@@ -8,9 +8,11 @@ a per-node **`NodeModel`** resource. **`ModelTask`** resources track downloads,
 verification, and deletion independently of scheduling eligibility.
 Schedulers and [Swiss](https://github.com/modelsphere/swiss) use those labels to
 place inference workloads only on nodes that already hold complete weights.
-The agent publishes a `ready` Node label when complete files also have scheduling
-demand. Downloads use staging on the same mounted model disk and promote
-atomically after verification.
+By default (`config.labelPublishPolicy: ready`), the agent publishes a `ready`
+Node label as soon as complete weights are verified on disk (withdrawing it on
+deletion or explicit `evict: true`); clusters that prefer demand-gated labels
+can opt into `config.labelPublishPolicy: on-demand`. Downloads use staging on
+the same mounted model disk and promote atomically after verification.
 
 ## Features
 
@@ -34,8 +36,9 @@ atomically after verification.
   preflight, per-model file locks, cancellation, and restart recovery.
 - **Leak-free Kubernetes lifecycle.** Each `NodeModel` CR carries an
   `OwnerReference` pointing to its `Node` with no finalizers: deleting a node
-  garbage-collects its `NodeModel` automatically. Losing demand withdraws the
-  scheduling label without deleting files; managed deletion is an explicit task.
+  garbage-collects its `NodeModel` automatically. Setting `evict: true` (or
+  losing demand in `on-demand` mode) withdraws the scheduling label without
+  deleting files; managed deletion is an explicit task.
 - **Console plugin.** Ships the **模型文件** remote plugin for
   [ModelSphere Console](https://github.com/modelsphere/console) backed by
   `model-stored`, with node filtering, ModelScope/HuggingFace search, README
@@ -79,14 +82,16 @@ helm upgrade model-store ./deploy/helm/model-store \
 
 Use an image built from the same version of the code as the CRDs. The Console
 API service account also needs access to `modeltasks`; upgrade its chart when
-upgrading the API. Inventory discovery alone does not publish scheduling labels:
+upgrading the API. Verified models discovered under `modelDirs` automatically
+receive `model.modelsphere.dev/<key>=ready` labels unless
+`config.labelPublishPolicy: on-demand` is configured:
 
 ```bash
 kubectl get nodemodels
 kubectl get modeltasks
 ```
 
-### 2. Download and request prewarming
+### 2. Download a model
 
 Choose an existing node running the agent with `/data/model` mounted. Once its
 `NodeModel` exists, define a source and create a download task:
@@ -107,19 +112,18 @@ spec:
   path: /data/model/qwen32
   sourceRef: qwen32
 EOF
-kubectl patch nodemodel "$MODEL_NODE" --type merge \
-  -p '{"spec":{"demands":{"qwen32":{"prewarmRequested":true}}}}'
 kubectl get modeltasks
 kubectl get node "$MODEL_NODE" -o jsonpath='{.metadata.labels.model\.modelsphere\.dev/qwen32}'
 ```
 
-The task records `pending`, `running`, `verifying`, then a terminal result. The
-Node label appears only after file readiness and demand are both satisfied.
-Release this prewarm request without altering service references or deleting files:
+The task records `pending`, `running`, `verifying`, then a terminal result, and
+publishes the `ready` Node label once verified. When running with
+`config.labelPublishPolicy: on-demand`, also declare demand (for example,
+`prewarmRequested: true`) to publish the label:
 
 ```bash
 kubectl patch nodemodel "$MODEL_NODE" --type merge \
-  -p '{"spec":{"demands":{"qwen32":{"prewarmRequested":false}}}}'
+  -p '{"spec":{"demands":{"qwen32":{"prewarmRequested":true}}}}'
 ```
 
 For custom sources, `sourceRef` is the exact `ModelSource.metadata.name` and
@@ -152,7 +156,7 @@ npm run preview
 
 | | |
 |---|---|
-| **Node label** | `model.modelsphere.dev/<key>=ready` indicates complete files with scheduling demand. Legacy action labels are still accepted for compatibility. |
+| **Node label** | `model.modelsphere.dev/<key>=ready` indicates verified weights ready for scheduling (published by default for all complete models unless deleting or evicted; optionally demand-gated via `config.labelPublishPolicy: on-demand`). Legacy action labels are still accepted for compatibility. |
 | **`NodeModel`** | Cluster-scoped per-node inventory. `status.models[].file` records file state; `.scheduling` records eligibility and grace deadline. `spec.registeredPaths` and `spec.demands` record registrations and demand. Owned by `Node`. |
 | **`ModelTask`** | Cluster-scoped download/verify/delete operation for one node, model key, and absolute path. Status holds progress, errors, and timestamps; retry creates a new task linked by `retryOf`. |
 | **`ModelSource`** | Cluster-scoped static mapping from a model key to a source URI (`ms://`, `hf://`, `stage://`, `s3://`), optional revision, target `modelDir`, and auth Secret. Decoupled from node lifecycle. |
