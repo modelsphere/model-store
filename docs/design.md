@@ -10,7 +10,7 @@
 
 `model-store` 作为 ModelSphere 生态的独立组件，负责节点级模型权重文件的全生命周期管理：
 
-- **文件观测与调度发布**：扫描配置的本地模型目录，将文件完整性记录到 `NodeModel.status.models[].file`，结合 `spec.demands` 计算调度资格，满足条件才发布本节点的 `ready` Label。
+- **文件观测与调度发布**：扫描配置的本地模型目录，将文件完整性记录到 `NodeModel.status.models[].file`，按 `config.labelPublishPolicy`（默认 `ready`，核验完整且未删除/未驱逐即发布；可选 `on-demand` 结合 `spec.demands` 按需发布）维护本节点的 `ready` Label。
 - **任务执行**：通过集群级 `ModelTask` 记录下载、校验和删除操作的状态、进度与历史。下载在**用户配置模型目录内的 `.staging/` 子目录**执行，校验后原子 rename。旧的标签驱动入口保留兼容，新 API 使用任务。
 
 ## 2. 架构设计
@@ -93,24 +93,20 @@
 4. **`NodeModel` CR 被误删**：Agent 可以重建库存，但已删除的 `spec.registeredPaths` 和 `spec.demands` 不会从磁盘自动恢复，需由原写入方重新提交。
 5. **Agent 重启恢复**：根据未终结的 `ModelTask` 重新推进任务，下载复用已有完整目标或继续处理 staging。旧的 `downloading` 标签恢复仍兼容。取消下载不删除已完成文件；受管删除任务先撤销调度标签，再清理指定目标及其 staging，不跨所有 modelDirs 删除同名目录。外部注册只取消注册，不删盘。
 
-### 3.4 调度需求与宽限期
+### 3.4 标签发布策略、调度需求与宽限期
 
-`NodeModel.spec.demands[<key>]` 的以下任一条件可以令完整文件具备调度资格：
+`config.labelPublishPolicy` 控制完整权重何时发布 `model.modelsphere.dev/<key>=ready` Node Label：
 
-- `serviceReferences > 0`：仍有服务引用；
-- `deploymentPlanned: true`：部署计划需要；
-- `prewarmRequested: true`：显式预热请求；
-- `wakeOnDemand: true`：调用方保留按需唤醒所需的调度资格。
+- **`ready`（默认）**：文件状态为 `ready` 且未被删除任务阻塞、未标记 `evict: true` 时，直接设置 `eligible = true` 并发布 `ready` 标签；任意 K8s 负载（Swiss / Deployment / Ray 等）无需提前写入 `spec.demands` 即可直接通过 `nodeAffinity` 调度。
+- **`on-demand`（可选）**：仅在 `NodeModel.spec.demands[<key>]` 存在以下任一活跃需求时才具备调度资格：
+  - `serviceReferences > 0`：仍有服务引用；
+  - `deploymentPlanned: true`：部署计划需要；
+  - `prewarmRequested: true`：显式预热请求；
+  - `wakeOnDemand: true`：调用方保留按需唤醒所需的调度资格。
 
-服务和部署集成负责写入自己的需求字段；目前 Agent 不自动统计服务引用。
-这些字段表达调度需求，本身不创建下载任务或启动服务。API 预热操作只修改
-`prewarmRequested`，不覆盖其他来源的需求。`evict: true` 撤销调度资格，但不删盘。
+无论哪种模式，`evict: true` 都会立即撤销调度资格与 Node 标签，但不删盘。API 预热操作只修改 `prewarmRequested`，不覆盖其他来源的需求。
 
-`config.labelGracePeriod` 为非负时长，默认 `0s`。最后一个有效需求撤销后，
-原先具备资格且已有 ready 标签的完整文件可以保留到 `scheduling.graceUntil`。
-到期在下一次对账时撤销标签，周期由扫描间隔和资源事件决定。新需求会解除旧
-宽限期限；文件不完整、驱逐或删除不适用宽限期。显式预热示例见
-[README](../README.md#2-download-and-request-prewarming)。
+`config.labelGracePeriod` 为非负时长，默认 `0s`（仅在 `on-demand` 模式下生效）。最后一个有效需求撤销后，原先具备资格且已有 ready 标签的完整文件可以保留到 `scheduling.graceUntil`。到期在下一次对账时撤销标签，周期由扫描间隔和资源事件决定。新需求会解除旧宽限期限；文件不完整、驱逐或删除不适用宽限期。显式配置示例见 [README](../README.md#2-download-a-model)。
 
 ## 4. 模型完整性校验（阶段 1）
 

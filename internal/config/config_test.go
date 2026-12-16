@@ -49,6 +49,28 @@ func TestLabelGracePeriod(t *testing.T) {
 	}
 }
 
+func TestLabelPublishPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		yaml string
+		want string
+	}{
+		{"", LabelPublishPolicyReady},
+		{"labelPublishPolicy: ready", LabelPublishPolicyReady},
+		{"labelPublishPolicy: ON-DEMAND", LabelPublishPolicyOnDemand},
+	} {
+		cfg, err := Parse([]byte(tc.yaml))
+		if err != nil {
+			t.Fatalf("Parse(%q) failed: %v", tc.yaml, err)
+		}
+		if cfg.LabelPublishPolicy != tc.want {
+			t.Fatalf("Parse(%q).LabelPublishPolicy = %q, want %q", tc.yaml, cfg.LabelPublishPolicy, tc.want)
+		}
+	}
+	if _, err := Parse([]byte("labelPublishPolicy: invalid")); err == nil {
+		t.Fatal("expected error for invalid labelPublishPolicy")
+	}
+}
+
 func TestValidateRejectsUnsafeStagingAndRelativeModelDir(t *testing.T) {
 	if _, err := Parse([]byte(`modelDir: relative/path`)); err == nil {
 		t.Fatalf("expected error for relative modelDir")

@@ -12,6 +12,15 @@ import (
 	"github.com/modelsphere/model-store/api/v1alpha1"
 )
 
+const (
+	// LabelPublishPolicyReady publishes model.modelsphere.dev/<key>=ready for every
+	// verified model on the node unless it is being deleted or explicitly evicted.
+	LabelPublishPolicyReady = "ready"
+	// LabelPublishPolicyOnDemand publishes the ready Node label only when
+	// NodeModel.spec.demands[<key>] declares active demand (service/deployment/prewarm/wake).
+	LabelPublishPolicyOnDemand = "on-demand"
+)
+
 // Config holds the runtime configuration for model-store-agent, typically
 // mounted from a Kubernetes ConfigMap.
 type Config struct {
@@ -29,10 +38,16 @@ type Config struct {
 	// LabelPrefix is the prefix for node labels (default: "model.modelsphere.dev").
 	LabelPrefix string `yaml:"labelPrefix,omitempty"`
 
+	// LabelPublishPolicy controls when complete models receive the ready Node label:
+	// "ready" (default) publishes ready labels for all complete models unless deleting
+	// or explicitly evicted; "on-demand" requires an active NodeModel.spec.demands entry.
+	LabelPublishPolicy string `yaml:"labelPublishPolicy,omitempty"`
+
 	// ScanInterval controls periodic full reconciliation (default: 60s).
 	ScanInterval Duration `yaml:"scanInterval,omitempty"`
 
-	// LabelGracePeriod retains scheduling eligibility after active demand ends.
+	// LabelGracePeriod retains scheduling eligibility after active demand ends
+	// (only applies when labelPublishPolicy is "on-demand").
 	LabelGracePeriod Duration `yaml:"labelGracePeriod,omitempty"`
 
 	// DebounceInterval batches bursts of fsnotify events (default: 3s).
@@ -162,6 +177,7 @@ func Default() *Config {
 	return &Config{
 		ModelDirs:            []string{"/data/model"},
 		LabelPrefix:          v1alpha1.DefaultLabelPrefix,
+		LabelPublishPolicy:   LabelPublishPolicyReady,
 		ScanInterval:         Duration{60 * time.Second},
 		DebounceInterval:     Duration{3 * time.Second},
 		MinDepth:             2,
@@ -249,6 +265,11 @@ func (c *Config) ApplyDefaults() {
 	}
 	c.LabelPrefix = strings.TrimRight(strings.TrimSpace(c.LabelPrefix), "/")
 
+	c.LabelPublishPolicy = strings.ToLower(strings.TrimSpace(c.LabelPublishPolicy))
+	if c.LabelPublishPolicy == "" {
+		c.LabelPublishPolicy = def.LabelPublishPolicy
+	}
+
 	if c.ScanInterval.Duration <= 0 {
 		c.ScanInterval = def.ScanInterval
 	}
@@ -319,6 +340,11 @@ func (c *Config) Validate() error {
 	}
 	if strings.Contains(c.LabelPrefix, "/") {
 		return fmt.Errorf("labelPrefix %q must not contain '/'", c.LabelPrefix)
+	}
+	switch c.LabelPublishPolicy {
+	case LabelPublishPolicyReady, LabelPublishPolicyOnDemand:
+	default:
+		return fmt.Errorf("labelPublishPolicy %q must be %q or %q", c.LabelPublishPolicy, LabelPublishPolicyReady, LabelPublishPolicyOnDemand)
 	}
 	if c.MinDepth < 1 || c.MinDepth > 5 {
 		return fmt.Errorf("minDepth %d must be between 1 and 5", c.MinDepth)

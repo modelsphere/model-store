@@ -9,8 +9,52 @@ import (
 	"time"
 )
 
+func TestReadyPolicyPublishesWithoutDemand(t *testing.T) {
+	cfg := config.Default()
+	rec := &Reconciler{cfg: cfg}
+	key := "m"
+	fullKey := cfg.LabelPrefix + "/" + key
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{}}}
+	inventory := &v1alpha1.NodeModel{Spec: v1alpha1.NodeModelSpec{Demands: map[string]v1alpha1.SchedulingDemand{}}}
+	now := time.Now().Truncate(time.Second)
+
+	check := func(state v1alpha1.ModelState, want bool, tasks ...*v1alpha1.ModelTask) {
+		t.Helper()
+		merged := MergedState{
+			Status:        v1alpha1.NodeModelStatus{Models: []v1alpha1.NodeModelEntry{{Key: key, State: state}}},
+			DesiredLabels: map[string]string{fullKey: string(state)},
+		}
+		rec.applyScheduling(node, inventory, tasks, &merged, now)
+		if (merged.DesiredLabels[fullKey] == "ready") != want || merged.Status.Models[0].Scheduling.Eligible != want {
+			t.Fatalf("state %s demand %+v labels %v, want eligible %v", state, inventory.Spec.Demands, merged.DesiredLabels, want)
+		}
+		node.Labels = merged.DesiredLabels
+		inventory.Status = merged.Status
+	}
+
+	// Default "ready" policy publishes the label without any demand entry.
+	check(v1alpha1.StateReady, true)
+	check(v1alpha1.StateIncomplete, false)
+	check(v1alpha1.StateReady, true)
+
+	// Deletion blocks label publication until a later verify/download succeeds.
+	del := &v1alpha1.ModelTask{Spec: v1alpha1.ModelTaskSpec{ModelKey: key, Type: v1alpha1.TaskDelete}}
+	check(v1alpha1.StateReady, false, del)
+	del.Status.State = v1alpha1.TaskFailed
+	check(v1alpha1.StateReady, false, del)
+	verified := &v1alpha1.ModelTask{Spec: v1alpha1.ModelTaskSpec{ModelKey: key, Type: v1alpha1.TaskVerify}, Status: v1alpha1.ModelTaskStatus{State: v1alpha1.TaskSucceeded}}
+	check(v1alpha1.StateReady, true, del, verified)
+
+	// Explicit eviction still withdraws the scheduling label without deleting files.
+	inventory.Spec.Demands[key] = v1alpha1.SchedulingDemand{Evict: true}
+	check(v1alpha1.StateReady, false)
+	delete(inventory.Spec.Demands, key)
+	check(v1alpha1.StateReady, true)
+}
+
 func TestDemandPublicationAndWithdrawal(t *testing.T) {
 	cfg := config.Default()
+	cfg.LabelPublishPolicy = config.LabelPublishPolicyOnDemand
 	cfg.LabelGracePeriod.Duration = time.Minute
 	rec := &Reconciler{cfg: cfg}
 	key := "m"

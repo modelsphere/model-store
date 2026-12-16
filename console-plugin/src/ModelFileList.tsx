@@ -98,6 +98,7 @@ interface ModelFileListProps {
 const DEFAULT_CONFIG: StoreConfig = {
   modelDirs: ["/data/model"],
   labelPrefix: "model.modelsphere.dev",
+  labelPublishPolicy: "ready",
   stagingDirName: ".staging",
   downloaderEnabled: true,
   defaultCatalogScheme: "ms",
@@ -1028,7 +1029,7 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
               {canCreate && !taskActive(row.task) && (
                 <DropdownMenuItem onClick={() => handleAction(row, "verify")}>重新核验文件</DropdownMenuItem>
               )}
-              {canCreate && (
+              {canCreate && (storeConfig.labelPublishPolicy === "on-demand" || (!row.eligible && row.file.state === "ready")) && (
                 <>
                   <DropdownMenuItem onClick={() => handleAction(row, "prewarm")}>请求预热</DropdownMenuItem>
                   <DropdownMenuItem onClick={() => handleAction(row, "release-prewarm")}>释放预热需求</DropdownMenuItem>

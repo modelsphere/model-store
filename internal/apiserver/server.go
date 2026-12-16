@@ -232,6 +232,7 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"modelDirs":            s.cfg.ModelDirs,
 		"labelPrefix":          s.cfg.LabelPrefix,
+		"labelPublishPolicy":   s.cfg.LabelPublishPolicy,
 		"stagingDirName":       s.cfg.Downloader.StagingDirName,
 		"downloaderEnabled":    s.cfg.DownloaderEnabled(),
 		"defaultCatalogScheme": s.cfg.DefaultCatalogScheme,
