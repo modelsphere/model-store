@@ -1328,3 +1328,78 @@ func TestGetNodeAgentLogs(t *testing.T) {
 		t.Fatalf("unexpected missing agent response: %+v", missResp)
 	}
 }
+
+func TestListNodesExcludesPureControlPlaneNodes(t *testing.T) {
+	cfg := config.Default()
+	cfg.Catalogs = nil
+
+	pureCP := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "wlcbhb-gpu-16",
+			Labels: map[string]string{"node-role.kubernetes.io/control-plane": ""},
+		},
+	}
+	pureMaster := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "legacy-master-01",
+			Labels: map[string]string{"node-role.kubernetes.io/master": ""},
+		},
+	}
+	allInOneGPUCP := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "aio-gpu-cp",
+			Labels: map[string]string{
+				"node-role.kubernetes.io/control-plane": "",
+				"nvidia.com/gpu.product":                "NVIDIA-H100-80GB-HBM3",
+			},
+		},
+	}
+	optedInCP := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "opted-in-cp",
+			Labels: map[string]string{"node-role.kubernetes.io/control-plane": ""},
+		},
+	}
+	gpuWorker := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "h100-41",
+			Labels: map[string]string{"nvidia.com/gpu.product": "NVIDIA-H100-80GB-HBM3"},
+		},
+	}
+	optedInAgent := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "model-store-agent-cp",
+			Namespace: "console-system",
+			Labels:    map[string]string{"app.kubernetes.io/component": "agent"},
+		},
+		Spec: corev1.PodSpec{NodeName: "opted-in-cp"},
+		Status: corev1.PodStatus{
+			Phase:      corev1.PodRunning,
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+		},
+	}
+
+	kube := kubefake.NewSimpleClientset(pureCP, pureMaster, allInOneGPUCP, optedInCP, gpuWorker, optedInAgent)
+	srv := New(cfg, kube, nil, nil, nil)
+	srv.SetAgentPodLookup("console-system", "app.kubernetes.io/component=agent")
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/nodes", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/nodes = %d: %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Items []NodeSummary `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	gotNames := make([]string, 0, len(payload.Items))
+	for _, n := range payload.Items {
+		gotNames = append(gotNames, n.Name)
+	}
+	want := []string{"aio-gpu-cp", "h100-41", "opted-in-cp"}
+	if strings.Join(gotNames, ",") != strings.Join(want, ",") {
+		t.Fatalf("nodes = %v, want %v", gotNames, want)
+	}
+}

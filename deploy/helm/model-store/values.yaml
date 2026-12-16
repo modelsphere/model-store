@@ -17,7 +17,13 @@ agent:
     repository: ghcr.io/modelsphere/model-store-agent
     tag: ""            # defaults to .Chart.AppVersion
     pullPolicy: IfNotPresent
-  # Restrict to GPU/model nodes via nodeSelector or tolerations for your cluster.
+  # Exclude pure control-plane nodes from running model-store-agent when
+  # agent.affinity is not explicitly set. Single-node all-in-one GPU/NPU
+  # control-plane nodes carrying hardware labels remain eligible automatically.
+  excludeControlPlane: true
+  # Restrict to GPU/model nodes via nodeSelector, tolerations, or affinity for your cluster.
+  # Users can customize tolerations (e.g. for GPU NoSchedule taints) without accidentally
+  # scheduling onto pure control-plane nodes while excludeControlPlane is true.
   nodeSelector: {}
   tolerations: []
   affinity: {}
