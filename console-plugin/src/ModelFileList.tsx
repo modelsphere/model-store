@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowUpRight,
   CheckCircle2,
   ChevronDown,
   Copy,
   Eye,
   FileText,
   FolderKanban,
+  History,
   MoreVertical,
   Plus,
   RefreshCw,
@@ -30,6 +33,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  EmptyState,
   Input,
   PageBanner,
   ResourceTable,
@@ -39,9 +43,11 @@ import {
   SelectTrigger,
   SelectValue,
   Sheet,
+  SheetBody,
   SheetContent,
-  SheetTitle,
   SheetDescription,
+  SheetHeader,
+  SheetTitle,
   StatusIndicator,
   Tooltip,
   TooltipContent,
@@ -51,6 +57,7 @@ import {
   type StatusVariant,
 } from "@modelsphere/ui";
 import {
+  describeModelUsage,
   describeNodeAgentIssue,
   detectTaskTransitions,
   formatBytes,
@@ -59,6 +66,7 @@ import {
   formatSpeed,
   hasNodeGPU,
   isNodeAgentHealthy,
+  isTaskActive,
   mergeModelPathConfig,
   updateTransferSample,
   type AgentLogsResponse,
@@ -73,6 +81,12 @@ import {
   type TransferSample,
 } from "./api";
 import { AddModelFileModal, type CreatedModelSummary } from "./AddModelFileModal";
+import {
+  GlobalTaskHistoryContent,
+  TASK_STATE_LABELS,
+  TASK_TYPE_LABELS,
+  TaskCard,
+} from "./TaskHistoryView";
 
 interface ModelFileListProps {
   api: ModelStoreApi;
@@ -100,11 +114,11 @@ function stateMeta(item: ModelFileItem): { label: string; variant: StatusVariant
   }
 }
 
-const TASK_TYPES = { download: "下载", verify: "核验", delete: "删除" };
-const TASK_STATES = { pending: "等待执行", running: "执行中", verifying: "核验中", succeeded: "成功", cancelled: "已取消", failed: "失败" };
+const TASK_TYPES = TASK_TYPE_LABELS;
+const TASK_STATES = TASK_STATE_LABELS;
 
 function taskActive(task?: ModelTask): boolean {
-  return !!task && (!task.status || ["pending", "running", "verifying"].includes(task.status.state));
+  return isTaskActive(task);
 }
 
 type StateFilterValue = "all" | ModelFileItem["file"]["state"];
@@ -143,6 +157,11 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
   const [detailItemId, setDetailItemId] = useState<string | null>(null);
   const [detailFallback, setDetailFallback] = useState<ModelFileItem | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [openedFromHistory, setOpenedFromHistory] = useState(false);
+  const [refreshingTasks, setRefreshingTasks] = useState(false);
+  const [busyTaskActions, setBusyTaskActions] = useState<Record<string, "cancel" | "retry">>({});
+  const [refsById, setRefsById] = useState<Record<string, ModelReferenceReport>>({});
+  const [refSyncTick, setRefSyncTick] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const transferSamplesRef = useRef<Map<string, TransferSample>>(new Map());
@@ -326,14 +345,46 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
     [nodes],
   );
 
-  const openDetailFor = (row: ModelFileItem | null) => {
+  const openDetailFor = (row: ModelFileItem | null, fromGlobalHistory = false) => {
     setDetailItemId(row?.id ?? null);
     setDetailFallback(row);
+    setOpenedFromHistory(Boolean(row && fromGlobalHistory));
     setAgentLogsOpen(false);
     setAgentLogs(null);
     setAgentLogsError("");
     setHistoryOpen(true);
   };
+
+  const handleTaskAction = useCallback(
+    async (task: ModelTask, action: "cancel" | "retry") => {
+      const name = task.metadata.name;
+      setBusyTaskActions((cur) => ({ ...cur, [name]: action }));
+      try {
+        await api.taskAction(name, action);
+        const typeLabel = TASK_TYPES[task.spec.type] ?? "任务";
+        pushToast({
+          tone: "info",
+          title: action === "cancel" ? `已请求取消${typeLabel}任务` : `已重新提交${typeLabel}任务`,
+          description: `节点 ${task.spec.nodeName} · ${task.spec.modelKey}`,
+        });
+        await loadAll();
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : action === "cancel" ? "取消任务失败" : "重试任务失败");
+      } finally {
+        setBusyTaskActions((cur) => {
+          const next = { ...cur };
+          delete next[name];
+          return next;
+        });
+      }
+    },
+    [api, loadAll, pushToast],
+  );
+
+  const handleRefreshTasks = useCallback(() => {
+    setRefreshingTasks(true);
+    void loadAll().finally(() => setRefreshingTasks(false));
+  }, [loadAll]);
 
   const activeDetailItem = useMemo(
     () => (detailItemId ? items.find((item) => item.id === detailItemId) ?? detailFallback : null),
@@ -382,10 +433,11 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
   }, [loadAll]);
 
   // Include tasks whose files are absent so completion remains observable.
-  const hasActiveJobs = useMemo(
-    () => tasks.some(taskActive),
+  const activeTaskCount = useMemo(
+    () => tasks.filter(taskActive).length,
     [tasks],
   );
+  const hasActiveJobs = activeTaskCount > 0;
   useEffect(() => {
     if (!hasActiveJobs) return;
     const timer = setInterval(() => {
@@ -441,6 +493,54 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
     }
     return list;
   }, [items, search, nodeFilter, stateFilter, sort]);
+
+  const safePage = Math.min(page, Math.max(1, Math.ceil(filtered.length / pageSize)));
+  const visiblePageItems = useMemo(
+    () => filtered.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filtered, safePage, pageSize],
+  );
+  const visiblePageKey = useMemo(
+    () => visiblePageItems.map((it) => it.id).join("\n"),
+    [visiblePageItems],
+  );
+
+  useEffect(() => {
+    const targets = new Map<string, { node: string; key: string }>();
+    for (const it of visiblePageItems) {
+      targets.set(it.id, { node: it.node, key: it.key });
+    }
+    if (historyOpen && activeDetailItem) {
+      targets.set(activeDetailItem.id, { node: activeDetailItem.node, key: activeDetailItem.key });
+    }
+    if (targets.size === 0) return;
+
+    const ctrl = new AbortController();
+    void Promise.all(
+      [...targets.entries()].map(async ([id, target]) => {
+        try {
+          const report = await api.getModelReferences(target.node, target.key, ctrl.signal);
+          return [id, report] as const;
+        } catch {
+          return null;
+        }
+      }),
+    ).then((results) => {
+      if (ctrl.signal.aborted) return;
+      const updates: Record<string, ModelReferenceReport> = {};
+      let count = 0;
+      for (const entry of results) {
+        if (entry) {
+          updates[entry[0]] = entry[1];
+          count += 1;
+        }
+      }
+      if (count > 0) {
+        setRefsById((cur) => ({ ...cur, ...updates }));
+      }
+    });
+    return () => ctrl.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, visiblePageKey, historyOpen, activeDetailItem?.id, refSyncTick]);
 
   const allVisibleSelected =
     filtered.length > 0 && filtered.every((it) => selectedIds.has(it.id));
@@ -685,10 +785,11 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
     },
     {
       key: "state",
-      title: "文件 / 调度",
-      width: 180,
+      title: "文件 / 负载",
+      width: 196,
       render: (row) => {
         const meta = stateMeta(row);
+        const usage = describeModelUsage(row, refsById[row.id]);
         return (
           <div className="mstore:space-y-1">
             <button
@@ -700,13 +801,22 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
               <StatusIndicator variant={meta.variant} label={meta.label} />
             </button>
             <div className="mstore:text-xs mstore:text-muted-foreground">{row.file.message}</div>
-            <div className="mstore:text-xs">{row.eligible ? "可调度 · ready 标签已发布" : "不可调度 · 无 ready 标签"}</div>
-            {row.inUse && (
-              <Badge variant="secondary" className="mstore:text-[11px]">
-                服务引用中{row.serviceReferences && row.serviceReferences > 0 ? ` (${row.serviceReferences})` : ""}
-              </Badge>
-            )}
-            {row.eligible && <div className="mstore:break-all mstore:font-mono mstore:text-xs">{storeConfig.labelPrefix}/{row.key}=ready</div>}
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  usage.tone === "in-use" ? (
+                    <Badge variant="info" className="mstore:cursor-help mstore:text-[11px]" />
+                  ) : usage.tone === "planned" ? (
+                    <Badge variant="secondary" className="mstore:cursor-help mstore:text-[11px]" />
+                  ) : (
+                    <div className="mstore:w-fit mstore:cursor-help mstore:text-xs mstore:text-muted-foreground" />
+                  )
+                }
+              >
+                {usage.shortLabel}
+              </TooltipTrigger>
+              <TooltipContent className="mstore:max-w-xs">{usage.tooltip}</TooltipContent>
+            </Tooltip>
           </div>
         );
       },
@@ -893,9 +1003,12 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
                 <Copy className="mstore:mr-2 mstore:size-3.5" />
                 复制完整路径
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => copy(row.eligible ? `${storeConfig.labelPrefix}/${row.key}=ready` : "未发布 ready 标签")}>
+              <DropdownMenuItem
+                disabled={!row.eligible}
+                onClick={() => copy(`${storeConfig.labelPrefix}/${row.key}=ready`)}
+              >
                 <Copy className="mstore:mr-2 mstore:size-3.5" />
-                复制节点标签
+                {row.eligible ? "复制节点标签" : "复制节点标签（未发布）"}
               </DropdownMenuItem>
               {row.eligible && !taskActive(row.task) && onDeployModel && (
                 <DropdownMenuItem
@@ -912,7 +1025,6 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
                   重试任务
                 </DropdownMenuItem>
               )}
-              <DropdownMenuItem onClick={() => openDetailFor(row)}>任务历史</DropdownMenuItem>
               {canCreate && !taskActive(row.task) && (
                 <DropdownMenuItem onClick={() => handleAction(row, "verify")}>重新核验文件</DropdownMenuItem>
               )}
@@ -968,7 +1080,7 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
           height="fill"
           toolbarLayout="inline"
           loading={loading}
-          page={Math.min(page, Math.max(1, Math.ceil(filtered.length / pageSize)))}
+          page={safePage}
           pageSize={pageSize}
           onPageChange={setPage}
           onPageSizeChange={(next) => {
@@ -983,6 +1095,7 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
           showRefresh
           onRefresh={() => {
             void loadAll();
+            setRefSyncTick((n) => n + 1);
           }}
           filters={
             <div className="mstore:flex mstore:flex-wrap mstore:items-center mstore:gap-2">
@@ -1079,7 +1192,26 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
                 </DropdownMenu>
               )}
 
-              <Button variant="outline" onClick={() => openDetailFor(null)}>任务历史</Button>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button variant="outline" onClick={() => openDetailFor(null)}>
+                      <History className="mstore:size-4" />
+                      任务历史
+                      {activeTaskCount > 0 ? (
+                        <Badge variant="info" className="mstore:ml-0.5 mstore:h-4 mstore:px-1.5 mstore:text-[11px] mstore:tabular-nums">
+                          {activeTaskCount} 进行中
+                        </Badge>
+                      ) : tasks.length > 0 ? (
+                        <span className="mstore:text-xs mstore:tabular-nums mstore:text-muted-foreground">
+                          ({tasks.length})
+                        </span>
+                      ) : null}
+                    </Button>
+                  }
+                />
+                <TooltipContent>查看所有节点的全部任务历史（下载、核验与删除）</TooltipContent>
+              </Tooltip>
               {canDelete && (
                 <Button
                   variant="outline"
@@ -1147,14 +1279,22 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
         }}
       />
 
-      <Sheet dismissible open={historyOpen} onOpenChange={setHistoryOpen}>
-        <SheetContent className="mstore:overflow-y-auto sm:mstore:max-w-xl">
+      <Sheet
+        dismissible
+        open={historyOpen}
+        onOpenChange={(open) => {
+          setHistoryOpen(open);
+          if (!open) setOpenedFromHistory(false);
+        }}
+      >
+        <SheetContent side="right" size="md" className="gap-0 mstore:gap-0">
           {activeDetailItem ? (() => {
             const detailNode = nodeMap.get(activeDetailItem.node);
             const detailHasGPU = !detailNode || hasNodeGPU(detailNode);
             const detailAgentIssue =
               detailNode && !isNodeAgentHealthy(detailNode) ? describeNodeAgentIssue(detailNode) : null;
             const detailMeta = stateMeta(activeDetailItem);
+            const detailUsage = describeModelUsage(activeDetailItem, refsById[activeDetailItem.id]);
             const detailTask = activeDetailItem.task;
             const detailTaskState = detailTask?.status?.state ?? "pending";
             const detailSpeed = transferSpeeds[activeDetailItem.id];
@@ -1170,365 +1310,401 @@ export function ModelFileList({ api, canCreate, canDelete, onDeployModel }: Mode
                 (b.metadata.creationTimestamp ?? "").localeCompare(a.metadata.creationTimestamp ?? ""),
               );
             return (
-              <div className="mstore:space-y-4">
-                <div className="mstore:space-y-1">
-                  <SheetTitle className="mstore:break-words">{activeDetailItem.name}</SheetTitle>
-                  <SheetDescription className="mstore:break-all">
-                    {activeDetailItem.source}
-                  </SheetDescription>
-                </div>
-
-                {/* 1. Summary metadata card */}
-                <div className="mstore:space-y-2.5 mstore:rounded-lg mstore:border mstore:border-border mstore:bg-muted/30 mstore:p-3.5 mstore:text-xs">
-                  <div className="mstore:flex mstore:flex-wrap mstore:items-center mstore:justify-between mstore:gap-2">
-                    <StatusIndicator variant={detailMeta.variant} label={detailMeta.label} />
-                    <div className="mstore:flex mstore:flex-wrap mstore:items-center mstore:gap-1.5">
-                      <Badge variant="outline" className="mstore:font-mono">{activeDetailItem.node}</Badge>
-                      {detailNode && (
-                        <Badge variant={hasNodeGPU(detailNode) ? "secondary" : "outline"}>
-                          {hasNodeGPU(detailNode)
-                            ? `${detailNode.gpuProduct || "GPU"}${detailNode.gpuCount ? ` × ${detailNode.gpuCount}` : ""}`
-                            : "无 GPU（仅存文件）"}
-                        </Badge>
-                      )}
-                      {detailAgentIssue && <Badge variant="destructive">代理异常</Badge>}
-                    </div>
-                  </div>
-                  <div className="mstore:flex mstore:items-center mstore:justify-between mstore:gap-2">
-                    <span className="mstore:truncate mstore:font-mono mstore:text-foreground" title={activeDetailItem.fullPath}>
-                      {activeDetailItem.fullPath}
-                    </span>
-                    <Button type="button" variant="ghost" size="sm" className="mstore:h-7 mstore:shrink-0 mstore:px-2" onClick={() => copy(activeDetailItem.fullPath)}>
-                      <Copy className="mstore:mr-1 mstore:size-3" />
-                      复制路径
-                    </Button>
-                  </div>
-                  <div className="mstore:flex mstore:flex-wrap mstore:gap-x-4 mstore:gap-y-1 mstore:text-muted-foreground">
-                    <span>文件大小：{formatBytes(activeDetailItem.sizeBytes)}</span>
-                    {activeDetailItem.fileCount > 0 && <span>文件数：{activeDetailItem.fileCount}</span>}
-                    <span>调度状态：{activeDetailItem.eligible ? "可调度（ready）" : "未就绪"}</span>
-                  </div>
-                </div>
-
-                {/* 2. Live transfer & diagnostic section */}
-                {detailAgentIssue && (
-                  <Alert variant="destructive">
-                    <AlertDescription className="mstore:space-y-1 mstore:text-xs">
-                      <p className="mstore:font-medium">节点下载代理异常，任务无法被节点认领执行</p>
-                      <p className="mstore:break-words">{detailAgentIssue}</p>
-                    </AlertDescription>
-                  </Alert>
-                )}
-
-                {detailTask && (
-                  <div className="mstore:space-y-3 mstore:rounded-lg mstore:border mstore:border-border mstore:p-3.5">
-                    <div className="mstore:flex mstore:items-center mstore:justify-between mstore:gap-2">
-                      <span className="mstore:text-sm mstore:font-medium">
-                        当前任务：{TASK_TYPES[detailTask.spec.type]} · {TASK_STATES[detailTaskState]}
-                        {detailTask.spec.cancelRequested && taskActive(detailTask) ? "（正在取消）" : ""}
-                      </span>
-                      {detailTask.status?.progress !== undefined && (
-                        <span className="mstore:font-mono mstore:text-sm mstore:font-semibold mstore:tabular-nums">
-                          {detailTask.status.progress.toFixed(1)}%
-                        </span>
-                      )}
-                    </div>
-                    {taskActive(detailTask) && !detailAgentIssue && (
-                      <div className="mstore:h-2 mstore:w-full mstore:overflow-hidden mstore:rounded-full mstore:bg-muted">
-                        <div
-                          className={
-                            detailTask.status?.progress === undefined
-                              ? "mstore-progress-indeterminate mstore:h-full mstore:bg-primary"
-                              : "mstore:h-full mstore:bg-primary"
-                          }
-                          style={
-                            detailTask.status?.progress === undefined
-                              ? undefined
-                              : { width: `${detailTask.status.progress}%` }
-                          }
-                        />
-                      </div>
-                    )}
-                    {detailTask.spec.type === "download" && (taskActive(detailTask) || detailDownloaded > 0) && (
-                      <div className="mstore:grid mstore:grid-cols-3 mstore:gap-2 mstore:rounded-md mstore:bg-muted/40 mstore:p-2.5 mstore:text-xs">
-                        <div>
-                          <div className="mstore:text-muted-foreground">已传输 / 预计</div>
-                          <div className="mstore:mt-0.5 mstore:font-mono mstore:font-medium mstore:tabular-nums">
-                            {formatBytes(detailDownloaded)} / {formatBytes(detailExpected)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="mstore:text-muted-foreground">实时速率</div>
-                          <div className="mstore:mt-0.5 mstore:font-mono mstore:font-medium mstore:tabular-nums">
-                            {taskActive(detailTask) ? formatSpeed(detailSpeed) : "—"}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="mstore:text-muted-foreground">预计剩余</div>
-                          <div className="mstore:mt-0.5 mstore:font-medium mstore:tabular-nums">
-                            {taskActive(detailTask)
-                              ? formatEta(detailDownloaded, detailExpected, detailSpeed)
-                              : "—"}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                    {detailTask.status?.message && (
-                      <p className="mstore:break-words mstore:text-xs mstore:text-muted-foreground">
-                        {detailTask.status.message}
-                      </p>
-                    )}
-                    {(detailTask.status?.currentFile || (detailTask.status?.files && detailTask.status.files.length > 0)) && (
-                      <div className="mstore:space-y-2 mstore:border-t mstore:border-border/70 mstore:pt-2.5 mstore:text-xs">
-                        <div className="mstore:flex mstore:items-center mstore:justify-between mstore:gap-2">
-                          <span className="mstore:inline-flex mstore:items-center mstore:gap-1.5 mstore:font-medium mstore:text-foreground">
-                            <FileText className="mstore:size-3.5 mstore:text-muted-foreground" />
-                            文件级进度
-                          </span>
-                          <span className="mstore:tabular-nums mstore:text-muted-foreground">
-                            已发现 {detailTask.status.fileCount ?? detailTask.status.files?.length ?? 0} 个文件
-                          </span>
-                        </div>
-                        {detailTask.status.currentFile && (
-                          <div className="mstore:rounded mstore:bg-primary/5 mstore:px-2 mstore:py-1 mstore:font-mono mstore:text-[11px] mstore:text-foreground">
-                            当前写入：<span className="mstore:break-all">{detailTask.status.currentFile}</span>
-                          </div>
-                        )}
-                        {detailTask.status.files && detailTask.status.files.length > 0 && (
-                          <div className="mstore:max-h-40 mstore:space-y-1 mstore:overflow-y-auto mstore:rounded-md mstore:border mstore:border-border/70 mstore:bg-muted/20 mstore:p-2">
-                            {detailTask.status.files.map((file) => (
-                              <div
-                                key={file.path}
-                                className="mstore:flex mstore:items-center mstore:justify-between mstore:gap-2 mstore:text-[11px]"
-                              >
-                                <span className="mstore:min-w-0 mstore:truncate mstore:font-mono mstore:text-foreground" title={file.path}>
-                                  {file.path}
-                                </span>
-                                <span className="mstore:flex mstore:shrink-0 mstore:items-center mstore:gap-1.5 mstore:tabular-nums mstore:text-muted-foreground">
-                                  <span>{formatBytes(file.sizeBytes)}</span>
-                                  <Badge
-                                    variant={file.inProgress ? "default" : "outline"}
-                                    className="mstore:px-1.5 mstore:py-0 mstore:text-[10px]"
-                                  >
-                                    {file.inProgress ? "下载中" : "已落盘"}
-                                  </Badge>
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* 2.5 Collapsible node agent container logs */}
-                <div className="mstore:rounded-lg mstore:border mstore:border-border mstore:p-3">
-                  <div className="mstore:flex mstore:items-center mstore:justify-between mstore:gap-2">
+              <>
+                <SheetHeader className="mstore:shrink-0 mstore:border-b mstore:border-border mstore:bg-card mstore:px-5 mstore:py-4 mstore:pr-12">
+                  {openedFromHistory && (
                     <button
                       type="button"
-                      className="mstore:inline-flex mstore:items-center mstore:gap-1.5 mstore:text-xs mstore:font-medium mstore:text-foreground mstore:hover:text-primary"
-                      onClick={() => setAgentLogsOpen((open) => !open)}
+                      onClick={() => openDetailFor(null)}
+                      className="mstore:mb-1 mstore:inline-flex mstore:w-fit mstore:items-center mstore:gap-1 mstore:text-xs mstore:font-medium mstore:text-muted-foreground mstore:transition-colors mstore:hover:text-primary"
                     >
-                      <Terminal className="mstore:size-3.5" />
-                      节点下载代理日志（{activeDetailItem.node}）
-                      <ChevronDown
-                        className={`mstore:size-3.5 mstore:transition-transform ${agentLogsOpen ? "mstore:rotate-180" : ""}`}
-                      />
+                      <ArrowLeft className="mstore:size-3.5" />
+                      返回全部任务历史
                     </button>
-                    {agentLogsOpen && (
-                      <div className="mstore:flex mstore:items-center mstore:gap-1">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="mstore:h-6 mstore:px-2 mstore:text-xs"
-                          disabled={agentLogsLoading}
-                          onClick={() =>
-                            void loadAgentLogs(
-                              activeDetailItem.node,
-                              agentLogsFilterModel ? activeDetailItem.key : undefined,
-                            )
-                          }
-                        >
-                          <RefreshCw className={`mstore:mr-1 mstore:size-3 ${agentLogsLoading ? "mstore:animate-spin" : ""}`} />
-                          刷新
-                        </Button>
-                        {agentLogs?.logs && (
+                  )}
+                  <SheetTitle className="mstore:break-words">{activeDetailItem.name}</SheetTitle>
+                  <SheetDescription className="mstore:break-all mstore:text-xs">
+                    {activeDetailItem.source}
+                  </SheetDescription>
+                </SheetHeader>
+
+                <SheetBody className="mstore:space-y-4 mstore:bg-surface-page mstore:px-5 mstore:py-4">
+                  {/* 1. Summary metadata card */}
+                  <div className="mstore:space-y-2.5 mstore:rounded-lg mstore:border mstore:border-border mstore:bg-card mstore:p-3.5 mstore:text-xs mstore:shadow-2xs">
+                    <div className="mstore:flex mstore:flex-wrap mstore:items-center mstore:justify-between mstore:gap-2">
+                      <StatusIndicator variant={detailMeta.variant} label={detailMeta.label} />
+                      <div className="mstore:flex mstore:flex-wrap mstore:items-center mstore:gap-1.5">
+                        <Badge variant="outline" className="mstore:font-mono">{activeDetailItem.node}</Badge>
+                        {detailNode && (
+                          <Badge variant={hasNodeGPU(detailNode) ? "secondary" : "outline"}>
+                            {hasNodeGPU(detailNode)
+                              ? `${detailNode.gpuProduct || "GPU"}${detailNode.gpuCount ? ` × ${detailNode.gpuCount}` : ""}`
+                              : "无 GPU（仅存文件）"}
+                          </Badge>
+                        )}
+                        {detailAgentIssue && <Badge variant="destructive">代理异常</Badge>}
+                      </div>
+                    </div>
+                    <div className="mstore:flex mstore:items-center mstore:justify-between mstore:gap-2">
+                      <span className="mstore:truncate mstore:font-mono mstore:text-foreground" title={activeDetailItem.fullPath}>
+                        {activeDetailItem.fullPath}
+                      </span>
+                      <Button type="button" variant="ghost" size="sm" className="mstore:h-7 mstore:shrink-0 mstore:px-2" onClick={() => copy(activeDetailItem.fullPath)}>
+                        <Copy className="mstore:mr-1 mstore:size-3" />
+                        复制路径
+                      </Button>
+                    </div>
+                    <div className="mstore:flex mstore:flex-wrap mstore:gap-x-4 mstore:gap-y-1 mstore:text-muted-foreground">
+                      <span>文件大小：{formatBytes(activeDetailItem.sizeBytes)}</span>
+                      {activeDetailItem.fileCount > 0 && <span>文件数：{activeDetailItem.fileCount}</span>}
+                      <Tooltip>
+                        <TooltipTrigger render={<span className="mstore:cursor-help" />}>
+                          负载使用：{detailUsage.detailLabel}
+                        </TooltipTrigger>
+                        <TooltipContent className="mstore:max-w-xs">{detailUsage.tooltip}</TooltipContent>
+                      </Tooltip>
+                    </div>
+                    {detailUsage.pods.length > 0 && (
+                      <div className="mstore:space-y-1.5 mstore:border-t mstore:border-border/70 mstore:pt-2.5">
+                        <div className="mstore:text-[11px] mstore:font-medium mstore:text-muted-foreground">
+                          使用中的负载（{detailUsage.pods.length}）
+                        </div>
+                        <div className="mstore:flex mstore:flex-wrap mstore:gap-1.5">
+                          {detailUsage.pods.map((pod) => (
+                            <Badge
+                              key={`${pod.namespace}/${pod.name}`}
+                              variant="secondary"
+                              className="mstore:font-mono mstore:text-[11px]"
+                            >
+                              {pod.namespace}/{pod.name}
+                              {pod.phase ? ` · ${pod.phase}` : ""}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 2. Live transfer & diagnostic section */}
+                  {detailAgentIssue && (
+                    <Alert variant="destructive">
+                      <AlertDescription className="mstore:space-y-1 mstore:text-xs">
+                        <p className="mstore:font-medium">节点下载代理异常，任务无法被节点认领执行</p>
+                        <p className="mstore:break-words">{detailAgentIssue}</p>
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  {detailTask && (
+                    <div className="mstore:space-y-3 mstore:rounded-lg mstore:border mstore:border-border mstore:bg-card mstore:p-3.5 mstore:shadow-2xs">
+                      <div className="mstore:flex mstore:items-center mstore:justify-between mstore:gap-2">
+                        <span className="mstore:text-sm mstore:font-medium">
+                          当前任务：{TASK_TYPES[detailTask.spec.type]} · {TASK_STATES[detailTaskState]}
+                          {detailTask.spec.cancelRequested && taskActive(detailTask) ? "（正在取消）" : ""}
+                        </span>
+                        {detailTask.status?.progress !== undefined && (
+                          <span className="mstore:font-mono mstore:text-sm mstore:font-semibold mstore:tabular-nums">
+                            {detailTask.status.progress.toFixed(1)}%
+                          </span>
+                        )}
+                      </div>
+                      {taskActive(detailTask) && !detailAgentIssue && (
+                        <div className="mstore:h-2 mstore:w-full mstore:overflow-hidden mstore:rounded-full mstore:bg-muted">
+                          <div
+                            className={
+                              detailTask.status?.progress === undefined
+                                ? "mstore-progress-indeterminate mstore:h-full mstore:bg-primary"
+                                : "mstore:h-full mstore:bg-primary"
+                            }
+                            style={
+                              detailTask.status?.progress === undefined
+                                ? undefined
+                                : { width: `${detailTask.status.progress}%` }
+                            }
+                          />
+                        </div>
+                      )}
+                      {detailTask.spec.type === "download" && (taskActive(detailTask) || detailDownloaded > 0) && (
+                        <div className="mstore:grid mstore:grid-cols-3 mstore:gap-2 mstore:rounded-md mstore:bg-muted/40 mstore:p-2.5 mstore:text-xs">
+                          <div>
+                            <div className="mstore:text-muted-foreground">已传输 / 预计</div>
+                            <div className="mstore:mt-0.5 mstore:font-mono mstore:font-medium mstore:tabular-nums">
+                              {formatBytes(detailDownloaded)} / {formatBytes(detailExpected)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="mstore:text-muted-foreground">实时速率</div>
+                            <div className="mstore:mt-0.5 mstore:font-mono mstore:font-medium mstore:tabular-nums">
+                              {taskActive(detailTask) ? formatSpeed(detailSpeed) : "—"}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="mstore:text-muted-foreground">预计剩余</div>
+                            <div className="mstore:mt-0.5 mstore:font-medium mstore:tabular-nums">
+                              {taskActive(detailTask)
+                                ? formatEta(detailDownloaded, detailExpected, detailSpeed)
+                                : "—"}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                      {detailTask.status?.message && (
+                        <p className="mstore:break-words mstore:text-xs mstore:text-muted-foreground">
+                          {detailTask.status.message}
+                        </p>
+                      )}
+                      {(detailTask.status?.currentFile || (detailTask.status?.files && detailTask.status.files.length > 0)) && (
+                        <div className="mstore:space-y-2 mstore:border-t mstore:border-border/70 mstore:pt-2.5 mstore:text-xs">
+                          <div className="mstore:flex mstore:items-center mstore:justify-between mstore:gap-2">
+                            <span className="mstore:inline-flex mstore:items-center mstore:gap-1.5 mstore:font-medium mstore:text-foreground">
+                              <FileText className="mstore:size-3.5 mstore:text-muted-foreground" />
+                              文件级进度
+                            </span>
+                            <span className="mstore:tabular-nums mstore:text-muted-foreground">
+                              已发现 {detailTask.status.fileCount ?? detailTask.status.files?.length ?? 0} 个文件
+                            </span>
+                          </div>
+                          {detailTask.status.currentFile && (
+                            <div className="mstore:rounded mstore:bg-primary/5 mstore:px-2 mstore:py-1 mstore:font-mono mstore:text-[11px] mstore:text-foreground">
+                              当前写入：<span className="mstore:break-all">{detailTask.status.currentFile}</span>
+                            </div>
+                          )}
+                          {detailTask.status.files && detailTask.status.files.length > 0 && (
+                            <div className="mstore:max-h-40 mstore:space-y-1 mstore:overflow-y-auto mstore:rounded-md mstore:border mstore:border-border/70 mstore:bg-muted/20 mstore:p-2">
+                              {detailTask.status.files.map((file) => (
+                                <div
+                                  key={file.path}
+                                  className="mstore:flex mstore:items-center mstore:justify-between mstore:gap-2 mstore:text-[11px]"
+                                >
+                                  <span className="mstore:min-w-0 mstore:truncate mstore:font-mono mstore:text-foreground" title={file.path}>
+                                    {file.path}
+                                  </span>
+                                  <span className="mstore:flex mstore:shrink-0 mstore:items-center mstore:gap-1.5 mstore:tabular-nums mstore:text-muted-foreground">
+                                    <span>{formatBytes(file.sizeBytes)}</span>
+                                    <Badge
+                                      variant={file.inProgress ? "default" : "outline"}
+                                      className="mstore:px-1.5 mstore:py-0 mstore:text-[10px]"
+                                    >
+                                      {file.inProgress ? "下载中" : "已落盘"}
+                                    </Badge>
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 2.5 Collapsible node agent container logs */}
+                  <div className="mstore:rounded-lg mstore:border mstore:border-border mstore:bg-card mstore:p-3 mstore:shadow-2xs">
+                    <div className="mstore:flex mstore:items-center mstore:justify-between mstore:gap-2">
+                      <button
+                        type="button"
+                        className="mstore:inline-flex mstore:items-center mstore:gap-1.5 mstore:text-xs mstore:font-medium mstore:text-foreground mstore:hover:text-primary"
+                        onClick={() => setAgentLogsOpen((open) => !open)}
+                      >
+                        <Terminal className="mstore:size-3.5" />
+                        节点下载代理日志（{activeDetailItem.node}）
+                        <ChevronDown
+                          className={`mstore:size-3.5 mstore:transition-transform ${agentLogsOpen ? "mstore:rotate-180" : ""}`}
+                        />
+                      </button>
+                      {agentLogsOpen && (
+                        <div className="mstore:flex mstore:items-center mstore:gap-1">
                           <Button
                             type="button"
                             variant="ghost"
                             size="sm"
                             className="mstore:h-6 mstore:px-2 mstore:text-xs"
-                            onClick={() => copy(agentLogs.logs)}
+                            disabled={agentLogsLoading}
+                            onClick={() =>
+                              void loadAgentLogs(
+                                activeDetailItem.node,
+                                agentLogsFilterModel ? activeDetailItem.key : undefined,
+                              )
+                            }
                           >
-                            <Copy className="mstore:mr-1 mstore:size-3" />
-                            复制
+                            <RefreshCw className={`mstore:mr-1 mstore:size-3 ${agentLogsLoading ? "mstore:animate-spin" : ""}`} />
+                            刷新
                           </Button>
+                          {agentLogs?.logs && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="mstore:h-6 mstore:px-2 mstore:text-xs"
+                              onClick={() => copy(agentLogs.logs)}
+                            >
+                              <Copy className="mstore:mr-1 mstore:size-3" />
+                              复制
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    {agentLogsOpen && (
+                      <div className="mstore:mt-2.5 mstore:space-y-2 mstore:text-xs">
+                        <div className="mstore:flex mstore:flex-wrap mstore:items-center mstore:justify-between mstore:gap-2">
+                          <div className="mstore:flex mstore:flex-wrap mstore:items-center mstore:gap-1.5 mstore:text-muted-foreground">
+                            {agentLogs?.pod && (
+                              <span className="mstore:font-mono">{agentLogs.pod}</span>
+                            )}
+                            {agentLogs?.agentStatus && (
+                              <Badge variant={agentLogs.agentStatus === "Ready" ? "secondary" : "destructive"} className="mstore:text-[10px]">
+                                {agentLogs.agentStatus}
+                              </Badge>
+                            )}
+                            {agentLogs && !agentLogs.error && (
+                              <span>最近 {agentLogs.lines} 行{agentLogs.truncated ? "（已截断）" : ""}</span>
+                            )}
+                          </div>
+                          <label className="mstore:inline-flex mstore:cursor-pointer mstore:items-center mstore:gap-1.5 mstore:text-muted-foreground">
+                            <Checkbox
+                              checked={agentLogsFilterModel}
+                              onCheckedChange={(v) => setAgentLogsFilterModel(v === true)}
+                            />
+                            <span>仅看当前模型</span>
+                          </label>
+                        </div>
+                        {agentLogsLoading && !agentLogs ? (
+                          <div className="mstore:rounded-md mstore:bg-muted/40 mstore:p-3 mstore:text-muted-foreground">
+                            正在读取节点代理容器日志…
+                          </div>
+                        ) : agentLogsError ? (
+                          <Alert variant="destructive">
+                            <AlertDescription className="mstore:text-xs">{agentLogsError}</AlertDescription>
+                          </Alert>
+                        ) : agentLogs?.error ? (
+                          <Alert variant="destructive">
+                            <AlertDescription className="mstore:break-words mstore:text-xs">
+                              无法读取容器日志：{agentLogs.error}
+                            </AlertDescription>
+                          </Alert>
+                        ) : agentLogs?.logs ? (
+                          <pre className="mstore:max-h-60 mstore:overflow-auto mstore:rounded-md mstore:border mstore:border-border mstore:bg-muted/40 mstore:p-2.5 mstore:font-mono mstore:text-[11px] mstore:leading-relaxed mstore:whitespace-pre-wrap mstore:break-all">
+                            {agentLogs.logs}
+                          </pre>
+                        ) : (
+                          <div className="mstore:rounded-md mstore:bg-muted/40 mstore:p-3 mstore:text-muted-foreground">
+                            {agentLogsFilterModel
+                              ? "未在最近 150 行日志中匹配到当前模型记录，可取消勾选「仅看当前模型」查看完整日志。"
+                              : "当前暂无日志输出。"}
+                          </div>
                         )}
                       </div>
                     )}
                   </div>
-                  {agentLogsOpen && (
-                    <div className="mstore:mt-2.5 mstore:space-y-2 mstore:text-xs">
-                      <div className="mstore:flex mstore:flex-wrap mstore:items-center mstore:justify-between mstore:gap-2">
-                        <div className="mstore:flex mstore:flex-wrap mstore:items-center mstore:gap-1.5 mstore:text-muted-foreground">
-                          {agentLogs?.pod && (
-                            <span className="mstore:font-mono">{agentLogs.pod}</span>
-                          )}
-                          {agentLogs?.agentStatus && (
-                            <Badge variant={agentLogs.agentStatus === "Ready" ? "secondary" : "destructive"} className="mstore:text-[10px]">
-                              {agentLogs.agentStatus}
-                            </Badge>
-                          )}
-                          {agentLogs && !agentLogs.error && (
-                            <span>最近 {agentLogs.lines} 行{agentLogs.truncated ? "（已截断）" : ""}</span>
-                          )}
-                        </div>
-                        <label className="mstore:inline-flex mstore:cursor-pointer mstore:items-center mstore:gap-1.5 mstore:text-muted-foreground">
-                          <Checkbox
-                            checked={agentLogsFilterModel}
-                            onCheckedChange={(v) => setAgentLogsFilterModel(v === true)}
-                          />
-                          <span>仅看当前模型</span>
-                        </label>
-                      </div>
-                      {agentLogsLoading && !agentLogs ? (
-                        <div className="mstore:rounded-md mstore:bg-muted/40 mstore:p-3 mstore:text-muted-foreground">
-                          正在读取节点代理容器日志…
-                        </div>
-                      ) : agentLogsError ? (
-                        <Alert variant="destructive">
-                          <AlertDescription className="mstore:text-xs">{agentLogsError}</AlertDescription>
-                        </Alert>
-                      ) : agentLogs?.error ? (
-                        <Alert variant="destructive">
-                          <AlertDescription className="mstore:break-words mstore:text-xs">
-                            无法读取容器日志：{agentLogs.error}
-                          </AlertDescription>
-                        </Alert>
-                      ) : agentLogs?.logs ? (
-                        <pre className="mstore:max-h-60 mstore:overflow-auto mstore:rounded-md mstore:border mstore:border-border mstore:bg-muted/40 mstore:p-2.5 mstore:font-mono mstore:text-[11px] mstore:leading-relaxed mstore:whitespace-pre-wrap mstore:break-all">
-                          {agentLogs.logs}
-                        </pre>
-                      ) : (
-                        <div className="mstore:rounded-md mstore:bg-muted/40 mstore:p-3 mstore:text-muted-foreground">
-                          {agentLogsFilterModel
-                            ? "未在最近 150 行日志中匹配到当前模型记录，可取消勾选「仅看当前模型」查看完整日志。"
-                            : "当前暂无日志输出。"}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
 
-                {/* 3. Quick actions bar */}
-                <div className="mstore:flex mstore:flex-wrap mstore:items-center mstore:gap-2">
-                  {activeDetailItem.eligible && !taskActive(detailTask) && onDeployModel && (
-                    <Button
-                      size="sm"
-                      disabled={!detailHasGPU}
-                      onClick={() => {
-                        setHistoryOpen(false);
-                        onDeployModel(activeDetailItem, storeConfig.labelPrefix);
-                      }}
-                    >
-                      <Rocket className="mstore:mr-1.5 mstore:size-3.5" />
-                      {detailHasGPU ? "一键部署该模型" : "当前节点无 GPU，无法部署"}
-                    </Button>
-                  )}
-                  {canCreate && detailTask && taskActive(detailTask) && !detailTask.spec.cancelRequested && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void handleAction(activeDetailItem, "cancel")}
-                    >
-                      取消当前任务
-                    </Button>
-                  )}
-                  {canCreate && detailTask && ["failed", "cancelled"].includes(detailTaskState) && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void handleRetry(activeDetailItem)}
-                    >
-                      <RotateCcw className="mstore:mr-1.5 mstore:size-3.5" />
-                      重试任务
-                    </Button>
-                  )}
-                  {canCreate && !taskActive(detailTask) && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void handleAction(activeDetailItem, "verify")}
-                    >
-                      重新核验文件
-                    </Button>
-                  )}
-                </div>
-
-                {/* 4. Task history timeline */}
-                <div className="mstore:space-y-2.5 mstore:border-t mstore:border-border mstore:pt-3">
-                  <div className="mstore:text-xs mstore:font-medium mstore:text-muted-foreground">
-                    任务历史时间线（共 {detailTasks.length} 条）
+                  {/* 3. Quick actions bar */}
+                  <div className="mstore:flex mstore:flex-wrap mstore:items-center mstore:gap-2">
+                    {activeDetailItem.eligible && !taskActive(detailTask) && onDeployModel && (
+                      <Button
+                        size="sm"
+                        disabled={!detailHasGPU}
+                        onClick={() => {
+                          setHistoryOpen(false);
+                          onDeployModel(activeDetailItem, storeConfig.labelPrefix);
+                        }}
+                      >
+                        <Rocket className="mstore:mr-1.5 mstore:size-3.5" />
+                        {detailHasGPU ? "一键部署该模型" : "当前节点无 GPU，无法部署"}
+                      </Button>
+                    )}
+                    {canCreate && detailTask && taskActive(detailTask) && !detailTask.spec.cancelRequested && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleAction(activeDetailItem, "cancel")}
+                      >
+                        取消当前任务
+                      </Button>
+                    )}
+                    {canCreate && detailTask && ["failed", "cancelled"].includes(detailTaskState) && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleRetry(activeDetailItem)}
+                      >
+                        <RotateCcw className="mstore:mr-1.5 mstore:size-3.5" />
+                        重试任务
+                      </Button>
+                    )}
+                    {canCreate && !taskActive(detailTask) && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleAction(activeDetailItem, "verify")}
+                      >
+                        重新核验文件
+                      </Button>
+                    )}
                   </div>
-                  {detailTasks.length === 0 ? (
-                    <p className="mstore:text-xs mstore:text-muted-foreground">暂无任务记录</p>
-                  ) : (
-                    detailTasks.map((task) => (
-                      <div key={task.metadata.name} className="mstore:space-y-1 mstore:rounded-md mstore:border mstore:p-3 mstore:text-xs">
-                        <div className="mstore:flex mstore:items-center mstore:justify-between mstore:gap-2">
-                          <span className="mstore:font-medium mstore:text-foreground">
-                            {TASK_TYPES[task.spec.type]} · {TASK_STATES[task.status?.state ?? "pending"]}
-                          </span>
-                          <span className="mstore:font-mono mstore:text-muted-foreground">
-                            {formatDateTime(task.metadata.creationTimestamp)}
-                          </span>
-                        </div>
-                        <div className="mstore:break-all mstore:font-mono mstore:text-muted-foreground">
-                          {task.metadata.name}
-                        </div>
-                        {task.spec.retryOf && (
-                          <div className="mstore:break-all mstore:text-muted-foreground">重试自 {task.spec.retryOf}</div>
-                        )}
-                        {task.status?.progress !== undefined && (
-                          <div className="mstore:tabular-nums">进度：{task.status.progress.toFixed(1)}%</div>
-                        )}
-                        {task.status?.message && (
-                          <div className="mstore:break-words mstore:text-muted-foreground">{task.status.message}</div>
-                        )}
+
+                  {/* 4. Model-scoped task history timeline */}
+                  <div className="mstore:space-y-3 mstore:border-t mstore:border-border mstore:pt-4">
+                    <div className="mstore:flex mstore:items-center mstore:justify-between mstore:gap-2">
+                      <div className="mstore:flex mstore:items-center mstore:gap-2">
+                        <span className="mstore:text-xs mstore:font-semibold mstore:text-foreground">
+                          该模型任务历史
+                        </span>
+                        <Badge variant="secondary" className="mstore:tabular-nums">
+                          {detailTasks.length} 条
+                        </Badge>
                       </div>
-                    ))
-                  )}
-                </div>
-              </div>
+                      <button
+                        type="button"
+                        onClick={() => openDetailFor(null)}
+                        className="mstore:inline-flex mstore:items-center mstore:gap-1 mstore:text-xs mstore:font-medium mstore:text-primary mstore:hover:underline"
+                      >
+                        查看全部任务
+                        <ArrowUpRight className="mstore:size-3.5" />
+                      </button>
+                    </div>
+                    {detailTasks.length === 0 ? (
+                      <div className="mstore:rounded-lg mstore:border mstore:border-border mstore:bg-card">
+                        <EmptyState
+                          situation="empty"
+                          size="compact"
+                          title="该模型暂无任务记录"
+                          description="本地扫描发现的模型在触发核验、重新下载或删除前不会产生任务记录。"
+                        />
+                      </div>
+                    ) : (
+                      <div className="mstore:space-y-2.5">
+                        {detailTasks.map((task) => (
+                          <TaskCard
+                            key={task.metadata.name}
+                            task={task}
+                            scope="model"
+                            matchedItem={activeDetailItem}
+                            hasActiveSiblingTask={taskActive(detailTask)}
+                            canCreate={canCreate}
+                            busyAction={busyTaskActions[task.metadata.name] ?? null}
+                            onCancel={(t) => void handleTaskAction(t, "cancel")}
+                            onRetry={(t) => void handleTaskAction(t, "retry")}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </SheetBody>
+              </>
             );
           })() : (
-            <>
-              <SheetTitle>任务历史</SheetTitle>
-              <SheetDescription>所有节点的任务记录，包括已移除的模型文件</SheetDescription>
-              <div className="mstore:mt-4 mstore:space-y-3">
-                {[...tasks]
-                  .sort((a, b) => (b.metadata.creationTimestamp ?? "").localeCompare(a.metadata.creationTimestamp ?? ""))
-                  .map((task) => (
-                    <div key={task.metadata.name} className="mstore:space-y-1 mstore:rounded-md mstore:border mstore:p-3 mstore:text-sm">
-                      <div>{TASK_TYPES[task.spec.type]} · {TASK_STATES[task.status?.state ?? "pending"]}</div>
-                      <div className="mstore:text-xs">{task.spec.nodeName} · {task.spec.modelKey}</div>
-                      <div className="mstore:break-all mstore:font-mono mstore:text-xs">{task.metadata.name}</div>
-                      <div className="mstore:text-xs mstore:text-muted-foreground">{formatDateTime(task.metadata.creationTimestamp)}</div>
-                      <div className="mstore:break-all mstore:text-xs">{task.spec.path}</div>
-                      {task.spec.retryOf && <div className="mstore:break-all mstore:text-xs">重试自 {task.spec.retryOf}</div>}
-                      {task.status?.progress !== undefined && <div>{task.status.progress.toFixed(1)}%</div>}
-                      <div className="mstore:break-words">{task.status?.message}</div>
-                      {canCreate && taskActive(task) && !task.spec.cancelRequested &&
-                        <Button variant="outline" onClick={() => { void api.taskAction(task.metadata.name, "cancel").then(() => loadAll()).catch((err: unknown) => setError(err instanceof Error ? err.message : "取消失败")); }}>取消任务</Button>}
-                      {canCreate && ["failed", "cancelled"].includes(task.status?.state ?? "") && !taskActive(items.find((item) => item.node === task.spec.nodeName && item.key === task.spec.modelKey)?.task) &&
-                        <Button variant="outline" onClick={() => { void api.taskAction(task.metadata.name, "retry").then(() => loadAll()).catch((err: unknown) => setError(err instanceof Error ? err.message : "重试失败")); }}>重试任务</Button>}
-                    </div>
-                  ))}
-                {tasks.length === 0 && <p className="mstore:text-xs mstore:text-muted-foreground">暂无任务记录</p>}
-              </div>
-            </>
+            <GlobalTaskHistoryContent
+              tasks={tasks}
+              items={items}
+              nodes={nodes}
+              canCreate={canCreate}
+              refreshing={refreshingTasks}
+              busyTaskActions={busyTaskActions}
+              onRefresh={handleRefreshTasks}
+              onCancelTask={(t) => void handleTaskAction(t, "cancel")}
+              onRetryTask={(t) => void handleTaskAction(t, "retry")}
+              onInspectModel={(item) => openDetailFor(item, true)}
+            />
           )}
         </SheetContent>
       </Sheet>

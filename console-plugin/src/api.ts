@@ -112,6 +112,8 @@ export interface ModelTask {
     fileCount?: number;
     currentFile?: string;
     files?: TaskFileProgress[];
+    startedAt?: string;
+    finishedAt?: string;
   };
 }
 
@@ -789,4 +791,216 @@ export function detectTaskTransitions(
     }
   }
   return events;
+}
+
+export type TaskStatusBucket = "all" | "active" | "succeeded" | "failed" | "cancelled";
+export type TaskTypeFilter = "all" | ModelTask["spec"]["type"];
+
+export interface TaskSummaryCounts {
+  all: number;
+  active: number;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+}
+
+export interface ModelUsagePresentation {
+  /** Compact label for the table cell. */
+  shortLabel: string;
+  /** Descriptive label for the detail drawer summary. */
+  detailLabel: string;
+  /** Tooltip explaining workload usage and pod details. */
+  tooltip: string;
+  /** Active workload / pod count currently using this model. */
+  workloadCount: number;
+  /** Active pods detected via live reference inspection, if available. */
+  pods: PodReference[];
+  /** Visual emphasis tone. */
+  tone: "in-use" | "planned" | "idle-ready" | "muted";
+}
+
+export function describeModelUsage(
+  item: Pick<ModelFileItem, "file" | "inUse" | "serviceReferences" | "task">,
+  refReport?: ModelReferenceReport,
+): ModelUsagePresentation {
+  const pods = refReport?.pods ?? [];
+  const workloadCount = Math.max(
+    pods.length,
+    refReport?.serviceReferences ?? 0,
+    item.serviceReferences ?? 0,
+  );
+  const deploymentPlanned = Boolean(refReport?.deploymentPlanned);
+  const inUse = Boolean(refReport?.inUse || item.inUse || workloadCount > 0);
+
+  if (item.task?.spec.type === "delete" && isTaskActive(item.task)) {
+    return {
+      shortLabel: "正在删除",
+      detailLabel: "正在删除",
+      tooltip: "模型文件正在删除，暂停新负载调度。",
+      workloadCount,
+      pods,
+      tone: "muted",
+    };
+  }
+
+  if (workloadCount > 0) {
+    const podPreview = pods
+      .slice(0, 3)
+      .map((p) => `${p.namespace}/${p.name}`)
+      .join("、");
+    const more = pods.length > 3 ? ` 等 ${pods.length} 个负载` : "";
+    return {
+      shortLabel: `${workloadCount} 个负载使用中`,
+      detailLabel: `${workloadCount} 个负载使用中`,
+      tooltip: podPreview
+        ? `当前有 ${workloadCount} 个负载正在使用该模型：${podPreview}${more}`
+        : `当前有 ${workloadCount} 个推理负载正在使用该模型。`,
+      workloadCount,
+      pods,
+      tone: "in-use",
+    };
+  }
+
+  if (inUse || deploymentPlanned) {
+    return {
+      shortLabel: "负载部署中",
+      detailLabel: "已有部署计划，等待负载启动",
+      tooltip: "该模型已关联部署计划，推理负载即将启动使用。",
+      workloadCount: 0,
+      pods,
+      tone: "planned",
+    };
+  }
+
+  if (item.file.state === "ready") {
+    return {
+      shortLabel: "模型已就绪，等待调度",
+      detailLabel: "模型已就绪，等待调度（0 个负载）",
+      tooltip: "模型文件已完整就绪，当前暂无负载使用。",
+      workloadCount: 0,
+      pods,
+      tone: "idle-ready",
+    };
+  }
+
+  return {
+    shortLabel: "待文件就绪",
+    detailLabel: "待文件就绪",
+    tooltip: "模型文件尚未完整就绪，完成后可供推理负载调度使用。",
+    workloadCount: 0,
+    pods,
+    tone: "muted",
+  };
+}
+
+export function isTaskActive(task?: ModelTask): boolean {
+  return !!task && (!task.status || ACTIVE_TASK_STATES.has(task.status.state));
+}
+
+export function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  if (ms < 1000) return "< 1 秒";
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `${totalSec} 秒`;
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (min < 60) return sec > 0 ? `${min} 分 ${sec} 秒` : `${min} 分钟`;
+  const hours = Math.floor(min / 60);
+  const remMin = min % 60;
+  return remMin > 0 ? `${hours} 小时 ${remMin} 分` : `${hours} 小时`;
+}
+
+export function formatTaskDuration(task: ModelTask, nowMs = Date.now()): string {
+  const startRaw = task.status?.startedAt || task.metadata.creationTimestamp;
+  if (!startRaw) return "";
+  const startMs = Date.parse(startRaw);
+  if (Number.isNaN(startMs)) return "";
+  const finishedRaw = task.status?.finishedAt;
+  if (finishedRaw) {
+    const endMs = Date.parse(finishedRaw);
+    if (!Number.isNaN(endMs) && endMs >= startMs) {
+      return formatDurationMs(endMs - startMs);
+    }
+  }
+  if (isTaskActive(task) && nowMs >= startMs) {
+    return formatDurationMs(nowMs - startMs);
+  }
+  return "";
+}
+
+export function resolveTaskDisplayName(task: ModelTask, matchedItem?: ModelFileItem): string {
+  if (matchedItem?.name) return matchedItem.name;
+  const cleanPath = task.spec.path.trim().replace(/\/+$/, "");
+  if (cleanPath) {
+    const parts = cleanPath.split("/").filter(Boolean);
+    if (parts.length >= 2 && !["models", "model", "weights", "data", "mnt"].includes(parts[parts.length - 2].toLowerCase())) {
+      return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+    }
+    if (parts.length >= 1) return parts[parts.length - 1];
+  }
+  return task.spec.modelKey;
+}
+
+export function summarizeTasks(tasks: ModelTask[]): TaskSummaryCounts {
+  const counts: TaskSummaryCounts = { all: tasks.length, active: 0, succeeded: 0, failed: 0, cancelled: 0 };
+  for (const task of tasks) {
+    const st = task.status?.state ?? "pending";
+    if (ACTIVE_TASK_STATES.has(st)) counts.active += 1;
+    else if (st === "succeeded") counts.succeeded += 1;
+    else if (st === "failed") counts.failed += 1;
+    else if (st === "cancelled") counts.cancelled += 1;
+  }
+  return counts;
+}
+
+export function filterAndSortTasks(
+  tasks: ModelTask[],
+  opts: {
+    status?: TaskStatusBucket;
+    type?: TaskTypeFilter;
+    node?: string;
+    query?: string;
+    itemById?: Map<string, ModelFileItem>;
+  } = {},
+): ModelTask[] {
+  const status = opts.status ?? "all";
+  const type = opts.type ?? "all";
+  const node = opts.node ?? "all";
+  const needle = (opts.query ?? "").trim().toLowerCase();
+
+  return tasks
+    .filter((task) => {
+      const st = task.status?.state ?? "pending";
+      if (status === "active" && !ACTIVE_TASK_STATES.has(st)) return false;
+      if (status === "succeeded" && st !== "succeeded") return false;
+      if (status === "failed" && st !== "failed") return false;
+      if (status === "cancelled" && st !== "cancelled") return false;
+      if (type !== "all" && task.spec.type !== type) return false;
+      if (node !== "all" && task.spec.nodeName !== node) return false;
+      if (!needle) return true;
+      const itemId = `${task.spec.nodeName}/${task.spec.modelKey}`;
+      const matched = opts.itemById?.get(itemId);
+      const hay = [
+        task.metadata.name,
+        task.spec.nodeName,
+        task.spec.modelKey,
+        task.spec.path,
+        task.spec.sourceRef ?? "",
+        task.status?.message ?? "",
+        matched?.name ?? "",
+        matched?.source ?? "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(needle);
+    })
+    .sort((a, b) => {
+      const activeDiff = Number(isTaskActive(b)) - Number(isTaskActive(a));
+      if (activeDiff !== 0) return activeDiff;
+      const timeDiff = (b.metadata.creationTimestamp ?? "").localeCompare(
+        a.metadata.creationTimestamp ?? "",
+      );
+      if (timeDiff !== 0) return timeDiff;
+      return b.metadata.name.localeCompare(a.metadata.name);
+    });
 }

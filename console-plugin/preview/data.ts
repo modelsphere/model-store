@@ -4,6 +4,7 @@ import type {
   HubReadmeResponse,
   ModelFileItem,
   ModelStoreApi,
+  ModelTask,
   NodeSummary,
   StoreConfig,
 } from "../src/api";
@@ -121,6 +122,93 @@ Advancing Frontier Agentic Models on Domestic Chips and Frameworks.
 Download to a target GPU/NPU node under \`/data/model\`. Once complete, \`model-store-agent\` labels the node \`model.modelsphere.dev/<key>=ready\` so deployments automatically schedule onto nodes with local weights.`,
 };
 
+const DEMO_TASKS: ModelTask[] = [
+  {
+    metadata: {
+      name: "task-1797324991100421000-a4c2d1e0-7b12-4c9a-9f88-10e482b3a912",
+      creationTimestamp: new Date(Date.now() - 190_000).toISOString(),
+    },
+    spec: {
+      nodeName: "rg-member",
+      modelKey: "xing4.1-preview",
+      type: "download",
+      path: "/data/model/xing4.1-preview",
+      sourceRef: "ms://XingChen-AGI/Xing4.1-Preview",
+    },
+    status: {
+      state: "running",
+      message: "downloading into /data/model/.staging/xing4.1-preview",
+      progress: 38.0,
+      downloadedBytes: 218_000_000_000,
+      expectedBytes: 573_206_000_000,
+      fileCount: 42,
+      currentFile: "model-00018-of-00042.safetensors",
+      startedAt: new Date(Date.now() - 185_000).toISOString(),
+    },
+  },
+  {
+    metadata: {
+      name: "task-1797323781272702285-fbb3abf8-d09e-4598-a9bf-3a6201d9ea17",
+      creationTimestamp: "2026-12-15T16:36:21Z",
+    },
+    spec: {
+      nodeName: "ascend-910b4-01",
+      modelKey: "qwen32",
+      type: "verify",
+      path: "/data/model/qwen32",
+    },
+    status: {
+      state: "succeeded",
+      message: "all safetensors shards verified",
+      progress: 100,
+      fileCount: 19,
+      startedAt: "2026-12-15T16:36:22Z",
+      finishedAt: "2026-12-15T16:36:29Z",
+    },
+  },
+  {
+    metadata: {
+      name: "task-1797319200011223344-c18d4e92-31ab-4f08-80e5-72c9f581aa04",
+      creationTimestamp: "2026-12-15T15:18:04Z",
+    },
+    spec: {
+      nodeName: "rg-member",
+      modelKey: "qwen2.5-1.5b-instruct-q4_k_m",
+      type: "download",
+      path: "/data/model/qwen2.5-1.5b-instruct-q4_k_m",
+      retryOf: "task-1797318100000000000-01020304-5555-4444-8888-9999aaaabbbb",
+    },
+    status: {
+      state: "failed",
+      message: "upstream registry returned HTTP 504 Gateway Timeout while fetching shard 00002",
+      progress: 64.2,
+      downloadedBytes: 716_000_000,
+      expectedBytes: 1_116_691_496,
+      startedAt: "2026-12-15T15:18:06Z",
+      finishedAt: "2026-12-15T15:21:48Z",
+    },
+  },
+  {
+    metadata: {
+      name: "task-1797310000987654321-88fa1023-22cc-47bb-a910-cc33ee110099",
+      creationTimestamp: "2026-12-14T11:05:19Z",
+    },
+    spec: {
+      nodeName: "rg-member",
+      modelKey: "llama-3.1-8b-old",
+      type: "delete",
+      path: "/data/model/meta-llama/Llama-3.1-8B-Instruct",
+    },
+    status: {
+      state: "succeeded",
+      message: "removed directory and cleaned node scheduling label",
+      progress: 100,
+      startedAt: "2026-12-14T11:05:20Z",
+      finishedAt: "2026-12-14T11:05:24Z",
+    },
+  },
+];
+
 let demoItems: ModelFileItem[] = [
   {
     id: "rg-member/xing4.1-preview",
@@ -131,6 +219,7 @@ let demoItems: ModelFileItem[] = [
     node: "rg-member",
     state: "downloading",
     file: { state: "absent" },
+    task: DEMO_TASKS[0],
     eligible: false,
     relPath: "xing4.1-preview",
     rootDir: "/data/model",
@@ -174,6 +263,7 @@ let demoItems: ModelFileItem[] = [
     node: "ascend-910b4-01",
     state: "ready",
     file: { state: "ready" },
+    task: DEMO_TASKS[1],
     eligible: true,
     relPath: "qwen32",
     rootDir: "/data/model",
@@ -190,7 +280,7 @@ let demoItems: ModelFileItem[] = [
 ];
 
 export const demoApi: ModelStoreApi = {
-  listModelTasks: async () => [],
+  listModelTasks: async () => [...DEMO_TASKS],
   taskAction: async () => { throw new Error("任务操作需要连接真实 Model Store API"); },
   fileAction: async () => { throw new Error("文件核验与预热需要连接真实 Model Store API"); },
   getConfig: async () => ({
@@ -256,13 +346,27 @@ export const demoApi: ModelStoreApi = {
     const set = new Set(targets.map((t) => `${t.node}/${t.key}`));
     demoItems = demoItems.filter((it) => !set.has(it.id));
   },
-  getModelReferences: async (node, key) => ({
-    node,
-    key,
-    inUse: false,
-    serviceReferences: 0,
-    pods: [],
-  }),
+  getModelReferences: async (node, key) => {
+    if (node === "ascend-910b4-01" && key === "qwen32") {
+      return {
+        node,
+        key,
+        inUse: true,
+        serviceReferences: 2,
+        pods: [
+          { namespace: "inference", name: "qwen32-vllm-0", phase: "Running", reason: "hostPath+args" },
+          { namespace: "inference", name: "qwen32-vllm-1", phase: "Running", reason: "nodeAffinity" },
+        ],
+      };
+    }
+    return {
+      node,
+      key,
+      inUse: false,
+      serviceReferences: 0,
+      pods: [],
+    };
+  },
   getAgentLogs: async (node) => ({
     node,
     pod: `model-store-agent-${node}`,

@@ -1,17 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  describeModelUsage,
   describeNodeAgentIssue,
   detectTaskTransitions,
   extractTemplateBaseDir,
+  filterAndSortTasks,
+  formatDurationMs,
   formatEta,
   formatSpeed,
+  formatTaskDuration,
   hasNodeGPU,
   isNodeAgentHealthy,
   mergeModelPathConfig,
   pickPreferredNode,
   resolveModelPathFromConfig,
+  resolveTaskDisplayName,
   suggestRepoSubdir,
+  summarizeTasks,
   updateTransferSample,
 } from "../src/api.ts";
 
@@ -219,4 +225,137 @@ test("detectTaskTransitions emits events only when active tasks reach succeeded 
       ["t-verifying", "verifying", "failed"],
     ],
   );
+});
+
+test("task history helpers format duration, resolve names, summarize, and filter/sort tasks", () => {
+  assert.equal(formatDurationMs(500), "< 1 秒");
+  assert.equal(formatDurationMs(7_000), "7 秒");
+  assert.equal(formatDurationMs(135_000), "2 分 15 秒");
+  assert.equal(formatDurationMs(3_660_000), "1 小时 1 分");
+
+  const tasks = [
+    {
+      metadata: { name: "task-old-ok", creationTimestamp: "2026-12-15T10:00:00Z" },
+      spec: {
+        nodeName: "gpu-01",
+        modelKey: "qwen-key",
+        type: "verify",
+        path: "/mnt/disk0/models/Qwen/Qwen3.6-35B-A3B",
+      },
+      status: {
+        state: "succeeded",
+        message: "all safetensors shards verified",
+        startedAt: "2026-12-15T10:00:01Z",
+        finishedAt: "2026-12-15T10:00:09Z",
+      },
+    },
+    {
+      metadata: { name: "task-active-dl", creationTimestamp: "2026-12-15T09:00:00Z" },
+      spec: {
+        nodeName: "gpu-02",
+        modelKey: "deepseek-key",
+        type: "download",
+        path: "/mnt/disk0/models/DeepSeek-V3",
+      },
+      status: {
+        state: "running",
+        startedAt: "2026-12-15T09:00:00Z",
+      },
+    },
+    {
+      metadata: { name: "task-failed-del", creationTimestamp: "2026-12-15T11:00:00Z" },
+      spec: {
+        nodeName: "gpu-01",
+        modelKey: "removed-model",
+        type: "delete",
+        path: "/mnt/disk0/models/old/llama",
+      },
+      status: {
+        state: "failed",
+        message: "permission denied",
+      },
+    },
+  ];
+
+  assert.equal(formatTaskDuration(tasks[0]), "8 秒");
+  assert.equal(formatTaskDuration(tasks[1], Date.parse("2026-12-15T09:02:30Z")), "2 分 30 秒");
+  assert.equal(formatTaskDuration(tasks[2]), "");
+
+  assert.equal(resolveTaskDisplayName(tasks[0]), "Qwen/Qwen3.6-35B-A3B");
+  assert.equal(resolveTaskDisplayName(tasks[1]), "DeepSeek-V3");
+  assert.equal(resolveTaskDisplayName(tasks[0], { name: "Custom Display" }), "Custom Display");
+
+  assert.deepEqual(summarizeTasks(tasks), {
+    all: 3,
+    active: 1,
+    succeeded: 1,
+    failed: 1,
+    cancelled: 0,
+  });
+
+  // Active tasks pin to top, followed by newest timestamp first.
+  const ordered = filterAndSortTasks(tasks);
+  assert.deepEqual(
+    ordered.map((t) => t.metadata.name),
+    ["task-active-dl", "task-failed-del", "task-old-ok"],
+  );
+
+  // Filters combine by status, type, node, and search query.
+  assert.deepEqual(
+    filterAndSortTasks(tasks, { status: "failed", node: "gpu-01" }).map((t) => t.metadata.name),
+    ["task-failed-del"],
+  );
+  assert.deepEqual(
+    filterAndSortTasks(tasks, { type: "verify", query: "Qwen3.6" }).map((t) => t.metadata.name),
+    ["task-old-ok"],
+  );
+});
+
+test("describeModelUsage reports active workload count and ready-idle copy", () => {
+  const readyIdle = describeModelUsage({
+    file: { state: "ready" },
+  });
+  assert.equal(readyIdle.tone, "idle-ready");
+  assert.equal(readyIdle.shortLabel, "模型已就绪，等待调度");
+  assert.equal(readyIdle.workloadCount, 0);
+
+  const inUseWithPods = describeModelUsage(
+    { file: { state: "ready" }, serviceReferences: 1, inUse: true },
+    {
+      node: "gpu-01",
+      key: "qwen32",
+      inUse: true,
+      serviceReferences: 2,
+      pods: [
+        { namespace: "inference", name: "qwen32-vllm-0", phase: "Running" },
+        { namespace: "inference", name: "qwen32-vllm-1", phase: "Running" },
+      ],
+    },
+  );
+  assert.equal(inUseWithPods.tone, "in-use");
+  assert.equal(inUseWithPods.workloadCount, 2);
+  assert.equal(inUseWithPods.shortLabel, "2 个负载使用中");
+  assert.match(inUseWithPods.tooltip, /inference\/qwen32-vllm-0/);
+
+  const planned = describeModelUsage(
+    { file: { state: "ready" }, inUse: true },
+    { node: "gpu-01", key: "qwen32", inUse: true, serviceReferences: 0, deploymentPlanned: true },
+  );
+  assert.equal(planned.tone, "planned");
+  assert.equal(planned.shortLabel, "负载部署中");
+
+  const deleting = describeModelUsage({
+    file: { state: "ready" },
+    task: {
+      metadata: { name: "t-del" },
+      spec: { nodeName: "n1", modelKey: "qwen32", type: "delete", path: "/models/qwen32" },
+      status: { state: "running" },
+    },
+  });
+  assert.equal(deleting.shortLabel, "正在删除");
+
+  const downloading = describeModelUsage({
+    file: { state: "absent" },
+  });
+  assert.equal(downloading.shortLabel, "待文件就绪");
 });
