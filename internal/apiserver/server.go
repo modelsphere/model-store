@@ -252,13 +252,22 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	out := make([]NodeSummary, 0, len(nodes.Items))
 	for i := range nodes.Items {
 		n := &nodes.Items[i]
+		gpuProduct := detectGPUProduct(n.Labels)
+		gpuCount := detectGPUCount(n.Status.Allocatable)
+		_, hasAgent := agentByNode[n.Name]
+		_, hasNodeModel := nmByNode[n.Name]
+		// Pure control-plane nodes without GPU/NPU hardware are intentionally excluded
+		// from the agent DaemonSet by default; omit them unless an agent or NodeModel exists.
+		if isControlPlaneNode(n.Labels) && gpuProduct == "" && gpuCount == "" && !hasAgent && !hasNodeModel {
+			continue
+		}
 		nodeReady := isNodeReady(n)
 		ns := NodeSummary{
 			Name:       n.Name,
 			Ready:      nodeReady,
 			NodeReady:  nodeReady,
-			GPUProduct: detectGPUProduct(n.Labels),
-			GPUCount:   detectGPUCount(n.Status.Allocatable),
+			GPUProduct: gpuProduct,
+			GPUCount:   gpuCount,
 			ModelDirs:  s.cfg.ModelDirs,
 		}
 		if agentChecked {
@@ -1678,6 +1687,16 @@ func (s *Server) ensureTargetAgentsReady(ctx context.Context, targetNodes []stri
 		}
 	}
 	return nil
+}
+
+func isControlPlaneNode(labels map[string]string) bool {
+	if _, ok := labels["node-role.kubernetes.io/control-plane"]; ok {
+		return true
+	}
+	if _, ok := labels["node-role.kubernetes.io/master"]; ok {
+		return true
+	}
+	return false
 }
 
 func detectGPUProduct(labels map[string]string) string {
