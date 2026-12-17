@@ -15,15 +15,15 @@ Requirements:
 go vet ./...
 go test -race ./...
 
-# Agent Helm chart
-helm lint deploy/helm/model-store
+# Unified Helm chart (CRDs + agent + model-stored + Console plugin)
+helm lint --strict deploy/helm/model-store
 
-# Console plugin frontend + chart
+# Console plugin frontend
 cd console-plugin
 npm ci
 npm run typecheck
+node --test tests/node-health.test.mjs
 npm run build
-helm lint --strict .
 ```
 
 ## Commit messages
