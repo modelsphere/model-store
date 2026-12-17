@@ -1,11 +1,9 @@
-# Model Store 控制台
+# Model Store 控制台插件
 
-模型列表分别显示实际文件状态、调度资格和最近的 ModelTask。筛选按文件状态进行，任务栏展示服务端任务 ID、类型、阶段和进度；任务历史保留已移除文件对应的任务。
+模型文件列表采用简洁单表结构，展示来源、节点、状态（含下载/核验进度及活跃负载使用数量）、存储路径（点击复制）、文件大小、创建时间与操作。筛选支持路径查询与按节点筛选。
 
-添加本地目录会提交核验，不能仅凭路径登记认定文件就绪。添加时可选择预热，已有模型也可请求或释放预热需求。释放只清除预热需求，服务或策略需求仍可能保留调度资格。只有服务端确认具备调度资格且当前没有活动任务时，才提供部署入口。
+行操作包含快捷部署按钮（通过节点模型标签 `model.modelsphere.dev/<key>=ready` 与本地路径自动调度到已下载节点，不锁定主机名），以及精简 2 项下拉菜单：远程下载模型显示 **重新下载** + **删除**，本地目录模型（`Local`）显示 **重新核验** + **删除**。
 
-重试和取消通过任务 ID 操作。删除正在下载的模型时，服务端先请求取消活动任务，再执行磁盘清理，历史任务记录保留。单独取消当前任务不会提交删除请求。外部注册目录只移除登记与标签；批量选择包含外部目录时，整个批次仅注销记录。
+默认 `labelPublishPolicy: ready` 模式下，文件核验通过后由 `model-store-agent` 自动发布节点就绪标签；删除前自动检查活跃推理 Pod 引用，存在引用时需勾选强制删除。
 
-接口使用 `GET /model-tasks`、`POST /model-tasks/{name}/retry`、`POST /model-tasks/{name}/cancel`、`POST /model-files/{node}/{key}/verify` 和 `POST /model-files/{node}/{key}/prewarm`。`DELETE /model-files/{node}/{key}/prewarm` 释放预热需求。添加请求可携带 `prewarm`。
-
-静态检查：在本目录运行 `npm ci`、`npm run typecheck`、`npm run build` 和 `helm lint --strict .`。真实页面验收须在获授权的 Console 入口通过 agent-browser 完成；preview 不支持新任务操作，不能替代真实服务验收。
+静态检查：在本目录运行 `npm ci`、`npm run typecheck`、`node --test tests/node-health.test.mjs`、`npm run build` 和 `helm lint --strict ../deploy/helm/model-store`。

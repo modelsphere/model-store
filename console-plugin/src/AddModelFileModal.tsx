@@ -552,7 +552,7 @@ export function AddModelFileModal({
                     <p className="mstore:text-sm mstore:leading-relaxed mstore:text-muted-foreground">
                       注册节点上已存在的模型目录，无需复制或下载文件。目录可以位于默认扫描目录（
                       {rootDirs.length ? rootDirs.join("、") : "/data/model"}
-                      ）之外；添加后会显示在模型文件列表中，并尝试关联模型库（Catalog）中的模型及配方，推理部署时自动锁定到所选节点。
+                      ）之外；添加后会显示在模型文件列表中，并尝试关联模型库（Catalog）中的模型及配方，推理部署时将通过节点标签自动调度至对应节点。
                     </p>
                     {!storeConfig.downloaderEnabled && (
                       <Alert>

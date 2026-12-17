@@ -29,7 +29,6 @@ function ModelFilesPage() {
   const handleDeploy = (item: ModelFileItem, labelPrefix: string) => {
     const query = new URLSearchParams({
       deploy: "1",
-      node: item.node,
       labelPrefix: labelPrefix || "model.modelsphere.dev",
       localPath: item.fullPath,
       modelKey: item.key,
