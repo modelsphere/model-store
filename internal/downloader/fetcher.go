@@ -33,11 +33,12 @@ type Fetcher interface {
 //   - stage:///shared/path   -> native file copy (shared storage -> local NVMe)
 //   - s3://bucket/prefix     -> aws s3 cp --recursive
 type MultiFetcher struct {
-	cfg config.DownloaderConfig
+	cfg      config.DownloaderConfig
+	lookPath func(string) (string, error)
 }
 
 func NewMultiFetcher(cfg config.DownloaderConfig) *MultiFetcher {
-	return &MultiFetcher{cfg: cfg}
+	return &MultiFetcher{cfg: cfg, lookPath: exec.LookPath}
 }
 
 func (f *MultiFetcher) Fetch(ctx context.Context, req FetchRequest) error {
@@ -100,7 +101,37 @@ func (f *MultiFetcher) fetchHuggingFace(ctx context.Context, repo string, req Fe
 	cacheDir := filepath.Join(filepath.Dir(req.StagingDir), ".cache", "huggingface")
 	_ = os.MkdirAll(cacheDir, 0o755)
 	env = append(env, "HF_HOME="+cacheDir)
-	return runCommand(ctx, f.cfg.HuggingFaceCLI, args, env)
+	return runCommand(ctx, f.resolveHuggingFaceCLI(), args, env)
+}
+
+// resolveHuggingFaceCLI selects the HuggingFace CLI binary to execute.
+// huggingface_hub >= 1.0 removed the legacy `huggingface-cli` entrypoint in
+// favor of `hf`, while older installations only ship `huggingface-cli`.
+// When one of those two standard names is configured but unavailable in PATH,
+// fall back to the other; explicit custom binaries/paths are left untouched.
+func (f *MultiFetcher) resolveHuggingFaceCLI() string {
+	lookPath := f.lookPath
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	bin := strings.TrimSpace(f.cfg.HuggingFaceCLI)
+	if bin == "" {
+		bin = "hf"
+	}
+	if _, err := lookPath(bin); err == nil {
+		return bin
+	}
+	switch bin {
+	case "hf":
+		if _, err := lookPath("huggingface-cli"); err == nil {
+			return "huggingface-cli"
+		}
+	case "huggingface-cli":
+		if _, err := lookPath("hf"); err == nil {
+			return "hf"
+		}
+	}
+	return bin
 }
 
 func (f *MultiFetcher) fetchS3(ctx context.Context, uri string, req FetchRequest) error {
