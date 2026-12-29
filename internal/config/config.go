@@ -196,7 +196,7 @@ func Default() *Config {
 			ProgressInterval: Duration{5 * time.Second},
 			Timeout:          Duration{12 * time.Hour},
 			ModelScopeCLI:    "modelscope",
-			HuggingFaceCLI:   "huggingface-cli",
+			HuggingFaceCLI:   "hf",
 			S3CLI:            "aws",
 		},
 	}
